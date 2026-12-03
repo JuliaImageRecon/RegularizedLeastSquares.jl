@@ -1,6 +1,6 @@
 export pogm, POGM
 
-mutable struct POGM{matA,matAHA,R,RN} <: AbstractProximalGradientSolver
+mutable struct POGM{matA,matAHA,R,RN, ST <: AbstractSolverState} <: AbstractProximalGradientSolver
   A::matA
   AHA::matAHA
   reg::R
@@ -9,7 +9,7 @@ mutable struct POGM{matA,matAHA,R,RN} <: AbstractProximalGradientSolver
   verbose::Bool
   restart::Symbol  
   iterations::Int64
-  state::AbstractSolverState{<:POGM}
+  state::ST
 end
 
 mutable struct POGMState{rT <: Real, vecT <: Union{AbstractVector{rT}, AbstractVector{Complex{rT}}}} <: AbstractSolverState{POGM}
@@ -35,6 +35,18 @@ mutable struct POGMState{rT <: Real, vecT <: Union{AbstractVector{rT}, AbstractV
   rel_res_norm::rT
 end
 
+"""
+    POGMState(x; rho, theta = 1, sigma_fac = 1, relTol = eps(real(eltype(x))))
+
+creates the state of a `POGM` solver with vectors like `x` (its array type, eltype and length) and step size `rho`.
+"""
+function POGMState(x::AbstractVector{T}; rho::Real, theta::Real = 1, sigma_fac::Real = 1, relTol::Real = eps(real(T))) where T
+  rT = real(T)
+  res = fill!(similar(x), rT(Inf)) # avoid spurious convergence in first iterations
+  return POGMState(similar(x), similar(x), similar(x), similar(x), similar(x), similar(x), res, rT(rho), rT(theta),
+    rT(theta), rT(0), rT(1), rT(1), rT(1), rT(1), rT(sigma_fac), 0, rT(relTol), one(rT), rT(Inf))
+end
+
 function Adapt.adapt_structure(to, solver::POGM)
   # adapt each projection term, not the vector itself, which would become an array of terms on the target
   proj = map(reg -> Adapt.adapt(to, reg), solver.proj)
@@ -48,8 +60,13 @@ Adapt.adapt_structure(to, state::POGMState) = POGMState(Adapt.adapt(to, state.x)
 """
     POGM(A; AHA = A'*A, reg = L1Regularization(zero(real(eltype(AHA)))), normalizeReg = NoNormalization(), iterations = 50, verbose = false, rho = 0.95 / power_iterations(AHA), theta = 1, sigma_fac = 1, relTol = eps(real(eltype(AHA))), restart = :none)
     POGM( ; AHA = ,     reg = L1Regularization(zero(real(eltype(AHA)))), normalizeReg = NoNormalization(), iterations = 50, verbose = false, rho = 0.95 / power_iterations(AHA), theta = 1, sigma_fac = 1, relTol = eps(real(eltype(AHA))), restart = :none)
+    POGM(state, A; AHA = A'*A, reg, normalizeReg, iterations, verbose, restart)
 
 Creates a `POGM` object for the forward operator `A` or normal operator `AHA`. POGM has a 2x better worst-case bound than FISTA, but actual performance varies by application. It stores 3 extra intermediate variables the size of the image compared to FISTA. Only gradient restart scheme is implemented for now.
+The first two forms create the state, a [`POGMState`](@ref) with vectors in the storage of `AHA` (see
+[`solverprototype`](@ref)), and call the third, which takes a given state, e.g. of another type
+`<: AbstractSolverState{POGM}`. The type of the state is fixed: data `b` for `solve!` must fit its vectors; to move the
+solver to another array type, use `Adapt.adapt`.
 
 # References:
 - A.B. Taylor, J.M. Hendrickx, F. Glineur,
@@ -83,30 +100,20 @@ See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 POGM(; AHA, kwargs...) = POGM(nothing; kwargs..., AHA = AHA)
 
-function POGM(A
+function POGM(A; AHA = A'*A, verbose = false, rho = 0.95 / power_iterations(AHA; verbose), theta = 1, sigma_fac = 1,
+              relTol = eps(real(eltype(AHA))), kwargs...)
+  state = POGMState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); rho, theta, sigma_fac, relTol)
+  return POGM(state, A; AHA, verbose, kwargs...)
+end
+
+function POGM(state::AbstractSolverState{<:POGM}, A
             ; AHA = A'*A
             , reg = L1Regularization(zero(real(eltype(AHA))))
             , normalizeReg = NoNormalization()
             , iterations = 50
             , verbose = false
-            , rho = 0.95 / power_iterations(AHA; verbose)
-            , theta = 1
-            , sigma_fac = 1
-            , relTol = eps(real(eltype(AHA)))
             , restart = :none
 )
-
-  T = eltype(AHA)
-  rT = real(T)
-
-  x = Vector{T}(undef, size(AHA, 2))
-  x₀ = similar(x)
-  xᵒˡᵈ = similar(x)
-  y = similar(x)
-  z = similar(x)
-  w = similar(x)
-  res = similar(x)
-  res[1] = Inf # avoid spurious convergence in first iterations
 
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
   indices = findsinks(AbstractProjectionRegularization, reg)
@@ -118,27 +125,7 @@ function POGM(A
   other = identity.(other)
   reg = normalize(POGM, normalizeReg, reg, A, nothing)
 
-  state = POGMState(x, x₀, xᵒˡᵈ, y, z, w, res, rT(rho), rT(theta), rT(theta), rT(0), rT(1), rT(1),
-   rT(1), rT(1), rT(sigma_fac), 0, rT(relTol), one(rT), rT(Inf))
-
   return POGM(A, AHA, reg[1], other, normalizeReg, verbose, restart, iterations, state)
-end
-
-function init!(solver::POGM, state::POGMState{rT, vecT}, b::otherT; kwargs...) where {rT, vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  x₀ = similar(b, size(state.x₀)...)
-  xᵒˡᵈ = similar(b, size(state.xᵒˡᵈ)...)
-  y = similar(b, size(state.y)...)
-  z = similar(b, size(state.z)...)
-  w = similar(b, size(state.w)...)
-  res = similar(b, size(state.res)...)
-
-  state = POGMState(x, x₀, xᵒˡᵈ, y, z, w, res, state.ρ, state.theta, state.theta,
-    state.α, state.β, state.γ, state.γᵒˡᵈ, state.σ, state.σ_fac,
-    state.iteration, state.relTol, state.norm_x₀, state.rel_res_norm)
-  
-  solver.state = state
-  init!(solver, state, b; kwargs...)
 end
 
 """
@@ -146,7 +133,7 @@ end
 
 (re-) initializes the POGM iterator
 """
-function init!(solver::POGM, state::POGMState{rT, vecT}, b::vecT; x0 = 0, theta=1) where {rT, vecT <: AbstractVector}
+function init!(solver::POGM, state::POGMState{rT}, b::AbstractVector; x0 = 0, theta=1) where rT
   if solver.A === nothing
     state.x₀ .= b
   else

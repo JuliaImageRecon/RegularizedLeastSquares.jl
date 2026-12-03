@@ -1,6 +1,6 @@
 export FISTA
 
-mutable struct FISTA{matA, matAHA, R, RN} <: AbstractProximalGradientSolver
+mutable struct FISTA{matA, matAHA, R, RN, ST <: AbstractSolverState} <: AbstractProximalGradientSolver
   A::matA
   AHA::matAHA
   reg::R
@@ -9,7 +9,7 @@ mutable struct FISTA{matA, matAHA, R, RN} <: AbstractProximalGradientSolver
   verbose::Bool
   restart::Symbol
   iterations::Int64
-  state::AbstractSolverState{<:FISTA}
+  state::ST
 end
 
 mutable struct FISTAState{rT <: Real, vecT <: Union{AbstractVector{rT}, AbstractVector{Complex{rT}}}} <: AbstractSolverState{FISTA}
@@ -26,6 +26,17 @@ mutable struct FISTAState{rT <: Real, vecT <: Union{AbstractVector{rT}, Abstract
   rel_res_norm::rT
 end
 
+"""
+    FISTAState(x; rho, theta = 1, relTol = eps(real(eltype(x))))
+
+creates the state of a `FISTA` solver with vectors like `x` (its array type, eltype and length) and step size `rho`.
+"""
+function FISTAState(x::AbstractVector{T}; rho::Real, theta::Real = 1, relTol::Real = eps(real(T))) where T
+  rT = real(T)
+  res = fill!(similar(x), rT(Inf)) # avoid spurious convergence in first iterations
+  return FISTAState(similar(x), similar(x), similar(x), res, rT(rho), rT(theta), rT(theta), 0, rT(relTol), one(rT), rT(Inf))
+end
+
 function Adapt.adapt_structure(to, solver::FISTA)
   # adapt each projection term, not the vector itself, which would become an array of terms on the target
   proj = map(reg -> Adapt.adapt(to, reg), solver.proj)
@@ -39,8 +50,12 @@ Adapt.adapt_structure(to, state::FISTAState) = FISTAState(Adapt.adapt(to, state.
 """
     FISTA(A; AHA=A'*A, reg=L1Regularization(zero(real(eltype(AHA)))), normalizeReg=NoNormalization(), iterations=50, verbose = false, rho = 0.95 / power_iterations(AHA), theta=1, relTol=eps(real(eltype(AHA))), restart = :none)
     FISTA( ; AHA=,     reg=L1Regularization(zero(real(eltype(AHA)))), normalizeReg=NoNormalization(), iterations=50, verbose = false, rho = 0.95 / power_iterations(AHA), theta=1, relTol=eps(real(eltype(AHA))), restart = :none)
+    FISTA(state, A; AHA = A'*A, reg, normalizeReg, iterations, verbose, restart)
 
-creates a `FISTA` object for the forward operator `A` or normal operator `AHA`.
+creates a `FISTA` object for the forward operator `A` or normal operator `AHA`. The first two forms create the state, a [`FISTAState`](@ref) with vectors in the storage of `AHA` (see
+[`solverprototype`](@ref)), and call the third, which takes a given state, e.g. of another type
+`<: AbstractSolverState{FISTA}`. The type of the state is fixed: data `b` for `solve!` must fit its vectors; to move
+the solver to another array type, use `Adapt.adapt`.
 
 # Required Arguments
   * `A`                                                 - forward operator
@@ -63,26 +78,20 @@ See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 FISTA(; AHA, kwargs...) = FISTA(nothing; AHA = AHA, kwargs...)
 
-function FISTA(A
+function FISTA(A; AHA = A'*A, verbose = false, rho = 0.95 / power_iterations(AHA; verbose), theta = 1,
+               relTol = eps(real(eltype(AHA))), kwargs...)
+  state = FISTAState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); rho, theta, relTol)
+  return FISTA(state, A; AHA, verbose, kwargs...)
+end
+
+function FISTA(state::AbstractSolverState{<:FISTA}, A
              ; AHA = A'*A
              , reg = L1Regularization(zero(real(eltype(AHA))))
              , normalizeReg = NoNormalization()
              , iterations = 50
              , verbose = false
-             , rho = 0.95 / power_iterations(AHA; verbose)
-             , theta = 1
-             , relTol = eps(real(eltype(AHA)))
              , restart = :none
              )
-
-  T  = eltype(AHA)
-  rT = real(T)
-
-  x    = Vector{T}(undef,size(AHA,2))
-  x₀   = similar(x)
-  xᵒˡᵈ = similar(x)
-  res  = similar(x)
-  res[1] = Inf # avoid spurious convergence in first iterations
 
   # Prepare regularization terms
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
@@ -95,20 +104,7 @@ function FISTA(A
   other = identity.(other)
   reg = normalize(FISTA, normalizeReg, reg, A, nothing)
 
-  state = FISTAState(x, x₀, xᵒˡᵈ, res, rT(rho), rT(theta), rT(theta), 0, rT(relTol), one(rT), rT(Inf))
-
   return FISTA(A, AHA, reg[1], other, normalizeReg, verbose, restart, iterations, state)
-end
-
-function init!(solver::FISTA, state::FISTAState{rT, vecT}, b::otherT; kwargs...) where {rT, vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  x₀ = similar(b, size(state.x₀)...)
-  xᵒˡᵈ = similar(b, size(state.xᵒˡᵈ)...)
-  res = similar(b, size(state.res)...)
-
-  state = FISTAState(x, x₀, xᵒˡᵈ, res, state.ρ, state.theta, state.theta, state.iteration, state.relTol, state.norm_x₀, state.rel_res_norm)
-  solver.state = state
-  init!(solver, state, b; kwargs...)
 end
 
 """
@@ -116,7 +112,7 @@ end
 
 (re-) initializes the FISTA iterator
 """
-function init!(solver::FISTA, state::FISTAState{rT, vecT}, b::vecT; x0 = 0, theta=1) where {rT, vecT <: AbstractVector}
+function init!(solver::FISTA, state::FISTAState{rT}, b::AbstractVector; x0 = 0, theta=1) where rT
   if solver.A === nothing
     state.x₀ .= b
   else
