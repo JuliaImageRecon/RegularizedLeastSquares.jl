@@ -66,6 +66,43 @@ function testOSSART(; arrayType = Array)
     @test all(isfinite, Array(solve!(S, arrayType(Az * x))))
   end
 
+  @testset "inconsistent data" begin
+    bn = b .+ 0.1 .* randn(M)
+    # SIRT converges to the weighted least-squares solution with weights W⁻¹ (inverse row sums)
+    W = Diagonal(1 ./ vec(sum(A; dims = 2)))
+    xls = (A' * W * A) \ (A' * W * bn)
+    S = createLinearSolver(OSSART, arrayType(A); iterations = 20000)
+    @test Array(solve!(S, arrayType(bn))) ≈ xls rtol = 1e-6
+    # several blocks: a fixed point after each pass, near but not at that solution
+    B = RowBlockOp(arrayType(A), 5)
+    x1 = Array(solve!(createLinearSolver(OSSART, arrayType(A); blocks = B, iterations = 5000), arrayType(bn)))
+    x2 = Array(solve!(createLinearSolver(OSSART, arrayType(A); blocks = B, iterations = 5001), arrayType(bn)))
+    @test x2 ≈ x1 rtol = 1e-8
+    @test !isapprox(x1, xls; rtol = 1e-3)
+    @test x1 ≈ xls rtol = 0.5
+  end
+
+  @testset "residual" begin
+    # one block: the residual of the iterate before the pass
+    S = createLinearSolver(OSSART, arrayType(A); iterations = 1)
+    solve!(S, arrayType(b))
+    @test solverconvergence(S.state).residual ≈ norm(b)
+    S = createLinearSolver(OSSART, arrayType(A); iterations = 2)
+    x1 = Array(solve!(createLinearSolver(OSSART, arrayType(A); iterations = 1), arrayType(b)))
+    solve!(S, arrayType(b))
+    @test solverconvergence(S.state).residual ≈ norm(b - A * x1)
+  end
+
+  @testset "weights" begin
+    B = RowBlockOp(A, 2; mode = :contiguous)
+    w = [(vec(sum(A[r, :]; dims = 2)), vec(sum(A[r, :]; dims = 1))) for r in B.rows]
+    @test solve!(createLinearSolver(OSSART, A; blocks = B, weights = w, iterations = 3), b) ≈
+          solve!(createLinearSolver(OSSART, A; blocks = B, iterations = 3), b)
+    @test_throws DimensionMismatch OSSART(A; blocks = B, weights = [(w[1][1], w[1][2]), (w[2][1][1:end-1], w[2][2])])
+    @test_throws DimensionMismatch OSSART(A; blocks = B, weights = [(w[1][1], w[1][2][1:end-1]), w[2]])
+    @test_throws ArgumentError OSSART(A; blocks = B, weights = w[1:1])
+  end
+
   @test_throws ArgumentError OSSART(A; relaxation = 2)
 end
 

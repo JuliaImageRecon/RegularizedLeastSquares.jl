@@ -33,8 +33,10 @@ update
     x ← x + ω V_k⁻¹ A_kᴴ W_k⁻¹ (b_k − A_k x)
 
 with `W_k` the row sums and `V_k` the column sums of `A_k` (their inverses zero where a sum is zero) and the
-relaxation `ω ∈ (0, 2)`. For consistent data it converges to a solution, otherwise to a weighted least-squares
-solution. The weights assume nonnegative entries, as in projectors and system matrices of emission tomography; for
+relaxation `ω ∈ (0, 2)`. For consistent data it converges to a solution. For inconsistent data, SIRT (one block)
+converges to the weighted least-squares solution, the minimizer of `‖b − A x‖²` weighted by `W⁻¹`; with several blocks
+the iterate after each pass converges to a point that depends on the blocks and lies near it, but is not it, also
+for small `ω` (each block is normalized by its own column sums). The weights assume nonnegative entries, as in projectors and system matrices of emission tomography; for
 matrices the sums of absolute values are used.
 
 The blocks are a `RowBlockOp` of LinearOperatorCollection.jl with the size of `A`: the operators of the blocks with
@@ -46,7 +48,7 @@ single block (SIRT).
 
 # Optional Keyword Arguments
   * `blocks::RowBlockOp`                                - the blocks of rows of `A`
-  * `weights`                                           - vector of `(rowsums, colsums)` per block; default: computed from the blocks (for operators that are no matrices as `op * ones` and `adjoint(op) * ones`, which requires nonnegative entries)
+  * `weights`                                           - vector of `(rowsums, colsums)` per block, of the lengths of the block's rows and of `size(A, 2)`; default: computed from the blocks (for operators that are no matrices as `op * ones` and `adjoint(op) * ones`, which requires nonnegative entries)
   * `relaxation::Real`                                  - relaxation parameter `ω ∈ (0, 2)`
   * `reg::AbstractRegularization`                       - regularization terms: projections (`PositiveRegularization`, `RealRegularization`) after each block, and at most one further term, applied with its proximal map after each pass (as in `Kaczmarz`). The alternation of OS-SART passes and a proximal step is a heuristic, not a minimization of data term plus regularization; this holds for L2 as well, whose proximal map shrinks `x` after each pass but does not give the Tikhonov solution that `CGNR` computes.
   * `normalizeReg::AbstractRegularizationNormalization` - regularization normalization scheme; options are `NoNormalization()`, `MeasurementBasedNormalization()`, `SystemMatrixBasedNormalization()`
@@ -56,6 +58,10 @@ References:
   * P. Gilbert, "Iterative methods for the three-dimensional reconstruction of an object from projections", J. Theor. Biol. 36(1), 105–117, 1972.
   * A. H. Andersen, A. C. Kak, "Simultaneous algebraic reconstruction technique (SART): a superior implementation of the ART algorithm", Ultrasonic Imaging 6(1), 81–94, 1984.
   * G. Wang, M. Jiang, "Ordered-subset simultaneous algebraic reconstruction techniques (OS-SART)", J. X-Ray Sci. Technol. 12(3), 169–177, 2004.
+
+The residual that `solverconvergence` reports for a pass is `sqrt(Σ_k ‖b_k − A_k x‖²)`, each block's residual taken
+before the update of that block. It shows the progress without an additional product with `A`, but it is not the
+residual of the iterate after the pass (for one block, it is the residual of the iterate before the pass).
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
@@ -67,6 +73,10 @@ function OSSART(A; blocks::RowBlockOp = RowBlockOp([A]), weights = nothing, rela
   blocks = rowblocks(blocks)
   weights = isnothing(weights) ? [sart_weights(op) for (op, _) in blocks] : weights
   length(weights) == length(blocks) || throw(ArgumentError("$(length(weights)) weights for $(length(blocks)) blocks"))
+  for (k, (w, (_, rows))) in enumerate(zip(weights, blocks))
+    length(w[1]) == length(rows) && length(w[2]) == size(A, 2) || throw(DimensionMismatch(
+      "weights of block $k have lengths $(length(w[1])) and $(length(w[2])), expected $(length(rows)) and $(size(A, 2))"))
+  end
   invrowsums = [inverse_or_zero(T, w[1]) for w in weights]
   invcolsums = [inverse_or_zero(T, w[2]) for w in weights]
 
@@ -120,6 +130,7 @@ function init!(solver::OSSART, state::OSSARTState{T, vecT}, b::vecT; x0 = 0) whe
   state.ressq = zero(T)
 end
 
+# the block residuals of the last pass, each before the update of its block (see the docstring)
 solverconvergence(state::OSSARTState) = (; :residual => sqrt(state.ressq))
 
 function iterate(solver::OSSART, state::OSSARTState)
