@@ -22,6 +22,12 @@ mutable struct MultiThreadingState{S, ST <: AbstractSolverState{S}} <: AbstractM
   MultiThreadingState(states::Vector{ST}) where {S, ST <: AbstractSolverState{S}} = new{S, ST}(states, fill(true, length(states)))
 end
 
+function Adapt.adapt_structure(to, state::Union{SequentialState, MultiThreadingState})
+  adapted = typeof(state).name.wrapper(map(s -> Adapt.adapt(to, s), state.states))
+  adapted.active .= state.active
+  return adapted
+end
+
 """
     init!(solver::AbstractLinearSolver, state::AbstractSolverState, b::AbstractMatrix; scheduler = SequentialState, kwargs...)
 
@@ -64,7 +70,8 @@ function iterate(solver::AbstractLinearSolver, state::SequentialState, activeIdx
       state.active[i] = false
     end
   end
-  return state.active, state
+  # Only report an iteration if at least one state actually performed one
+  return any(state.active) ? (state.active, state) : nothing
 end
 
 function iterate(solver::AbstractLinearSolver, state::MultiThreadingState, activeIdx)
@@ -74,7 +81,8 @@ function iterate(solver::AbstractLinearSolver, state::MultiThreadingState, activ
       state.active[i] = false
     end
   end
-  return state.active, state
+  # Only report an iteration if at least one state actually performed one
+  return any(state.active) ? (state.active, state) : nothing
 end
 
 solversolution(state::AbstractMatrixSolverState) = mapreduce(solversolution, hcat, state.states)

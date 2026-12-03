@@ -12,8 +12,28 @@ end
 mutable struct DirectSolverState{vecT} <: AbstractSolverState{DirectSolver}
   x::vecT
   b::vecT
+  # Direct solvers perform a single "iteration". The flag marks if it has already been computed
+  done::Bool
 end
+DirectSolverState(x::vecT, b::vecT) where vecT = DirectSolverState(x, b, false)
 
+Adapt.adapt_structure(to, state::DirectSolverState) = DirectSolverState(Adapt.adapt(to, state.x), Adapt.adapt(to, state.b), state.done)
+
+@inline done(solver::AbstractDirectSolver, state::DirectSolverState) = state.done
+
+"""
+    DirectSolver(A; reg, normalizeReg)
+
+creates a `DirectSolver` for `A` that solves the L2-regularized normal equations with an LU factorization at each solve.
+
+# Moving a solver to another array backend
+
+    Adapt.adapt(target, solver::DirectSolver)
+
+adapts `A`, the L2 term, the projections and the state of the solver to `target` (e.g. `CuArray`). The LU factorization
+is computed at each solve on the array type of `A`, so solving on `target` requires `lu` for that array type.
+`A` and the regularization terms must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves them unchanged, and arrays already on `target` may be shared with the original solver.
+"""
 function DirectSolver(A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
   reg = normalize(DirectSolver, normalizeReg, reg, A, nothing)
   idx = findsink(L2Regularization, reg)
@@ -41,6 +61,12 @@ function DirectSolver(A; reg::Vector{<:AbstractRegularization} = [L2Regularizati
   return DirectSolver(A, L2, normalizeReg, other, DirectSolverState(x, b))
 end
 
+function Adapt.adapt_structure(to, solver::DirectSolver)
+  # adapt each term, not the vector itself, which would become an array of terms on the target
+  proj = map(p -> Adapt.adapt(to, p), solver.proj)
+  return DirectSolver(Adapt.adapt(to, solver.A), Adapt.adapt(to, solver.l2), Adapt.adapt(to, solver.normalizeReg), proj, Adapt.adapt(to, solver.state))
+end
+
 function init!(solver::DirectSolver, state::DirectSolverState{vecT}, b::otherT; kwargs...) where {vecT, otherT <: AbstractVector}
   x = similar(b, size(state.x)...)
   bvecT = similar(b, size(state.b)...)
@@ -51,9 +77,16 @@ function init!(solver::DirectSolver, state::DirectSolverState{vecT}, b::vecT; x0
   solver.l2 = normalize(solver, solver.normalizeReg, solver.l2, solver.A, b)
   state.b .= b
   state.x .= x0
+  state.done = false
 end
 
+"""
+  iterate(solver::DirectSolver, state::DirectSolverState)
+
+computes the solution in a single iteration. Afterwards the solver is done and further calls return `nothing`.
+"""
 function iterate(solver::DirectSolver, state::DirectSolverState)
+  if done(solver, state) return nothing end
   A = solver.A
   λ_ = λ(solver.l2)
   lufact = lu(A'*A .+ λ_)
@@ -63,7 +96,8 @@ function iterate(solver::DirectSolver, state::DirectSolverState)
     prox!(p, x)
   end
   state.x .= x
-  return nothing
+  state.done = true
+  return state.x, state
 end
 
 #type for Gauß elimination
@@ -106,6 +140,19 @@ mutable struct PseudoInverse{R, PR}  <: AbstractDirectSolver
   state::AbstractSolverState{<:AbstractDirectSolver}
 end
 
+"""
+    PseudoInverse(A; reg, normalizeReg)
+
+creates a `PseudoInverse` solver that computes the SVD of `A` once and solves the Tikhonov-regularized problem with its factors.
+
+# Moving a solver to another array backend
+
+    Adapt.adapt(target, solver::PseudoInverse)
+
+adapts the stored SVD factors, the L2 term, the projections and the state of the solver to `target` (e.g. `CuArray`).
+The SVD is not recomputed. The regularization terms must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves them
+unchanged, and arrays already on `target` may be shared with the original solver.
+"""
 function PseudoInverse(A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
   reg = normalize(PseudoInverse, normalizeReg, reg, A, nothing)
   idx = findsink(L2Regularization, reg)
@@ -133,9 +180,19 @@ function PseudoInverse(A; reg::Vector{<:AbstractRegularization} = [L2Regularizat
   return PseudoInverse(A, x, b, L2, normalizeReg, other)
 end
 function PseudoInverse(A::AbstractMatrix, x, b, l2, norm, proj)
-  u, s, v = svd(A)
-  temp = SVD(u, s, v)
-  return PseudoInverse(temp, l2, norm, proj, DirectSolverState(x, b))
+  return PseudoInverse(svd(A), l2, norm, proj, DirectSolverState(x, b))
+end
+
+function PseudoInverse(P::AbstractLinearOperator, x, b, l2, norm, proj)
+  return PseudoInverse(svd(Matrix(P)), l2, norm, proj, DirectSolverState(x, b))
+end
+
+function Adapt.adapt_structure(to, solver::PseudoInverse)
+  # move the stored factors as they are, without a new decomposition
+  F = solver.svd
+  svd = SVD(Adapt.adapt(to, F.U), Adapt.adapt(to, F.S), Adapt.adapt(to, F.Vt))
+  proj = map(p -> Adapt.adapt(to, p), solver.proj)
+  return PseudoInverse(svd, Adapt.adapt(to, solver.l2), Adapt.adapt(to, solver.normalizeReg), proj, Adapt.adapt(to, solver.state))
 end
 
 function init!(solver::PseudoInverse, state::DirectSolverState{vecT}, b::otherT; kwargs...) where {vecT, otherT <: AbstractVector}
@@ -147,9 +204,16 @@ end
 function init!(solver::PseudoInverse, state::DirectSolverState{vecT}, b::vecT; x0=0) where vecT <: AbstractVector
   solver.l2 = normalize(solver, solver.normalizeReg, solver.l2, solver.svd, b)
   state.b .= b
+  state.done = false
 end
 
+"""
+  iterate(solver::PseudoInverse, state::DirectSolverState)
+
+computes the solution in a single iteration. Afterwards the solver is done and further calls return `nothing`.
+"""
 function iterate(solver::PseudoInverse, state::DirectSolverState)
+  if done(solver, state) return nothing end
   # Inversion by using the pseudoinverse of the SVD
   svd = solver.svd
 
@@ -159,11 +223,12 @@ function iterate(solver::PseudoInverse, state::DirectSolverState)
 
   tmp = adjoint(svd.U)*state.b
   tmp .*= D
-  x = svd.Vt * tmp
+  x = svd.V * tmp
 
   for p in solver.proj
     prox!(p, x)
   end
   state.x = x
-  return nothing
+  state.done = true
+  return state.x, state
 end
