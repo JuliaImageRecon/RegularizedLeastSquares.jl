@@ -5,44 +5,44 @@ x = randn(256)
 b = A*x;</code></pre><p>The <code>dot_with_matrix_row</code> function calculates the dot product between a row of A and the current approximate solution of x:</p><pre><code class="language-julia hljs">row = 1
 isapprox(RegularizedLeastSquares.dot_with_matrix_row(A, x, row), sum(A[row, :] .* x))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">true</code></pre><p>Since in Julia, dense arrays are stored in column-major order, such a row-based operation is quite inefficient. A workaround is to transpose the matrix then pass it to a Kaczmarz solver.</p><pre><code class="language-julia hljs">At = collect(transpose(A))
 A_eff = transpose(At)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">256×256 transpose(::Matrix{Float64}) with eltype Float64:
- -0.575828  -0.136012   0.475598  …   0.825159   -0.616531    -0.800483
-  1.63206    1.58216   -0.706009     -1.531       0.00385693  -0.151592
-  2.05726    0.861495  -1.09242      -1.03376    -1.63848      1.95397
-  1.62596   -0.925485   0.984443      0.17632    -1.65713     -2.70663
-  0.123309   0.586119  -0.139919     -0.648561   -0.592439    -0.0760795
- -0.354378  -1.17133   -0.619935  …   0.417292    0.198909     1.69711
-  0.549687  -0.062984   1.22633      -1.24815    -0.368446    -0.988456
- -0.61236   -1.25235   -1.47658      -0.709366    0.443807    -0.664274
-  0.784551  -0.084478  -1.01132      -0.720297   -0.488593     1.13663
- -2.92525   -0.157742   1.16968       0.612855    0.265391    -1.05483
-  ⋮                               ⋱                            ⋮
- -0.264219  -1.37652    0.83014      -0.890384   -0.831285    -1.58864
-  0.512738   0.97059    1.03239      -1.28228    -0.0279887    0.927474
- -0.662606  -0.475301   0.608858      1.28337    -0.07447      0.714457
-  0.652534   0.9275     0.446241  …  -0.0346477  -0.862424    -0.370926
- -1.45842    1.46292   -1.27988      -0.838586    0.444458     1.07293
-  0.491526   0.98433   -1.2994       -0.330069    0.00155745  -1.29441
- -0.2983    -1.84054   -0.318253     -0.878757   -0.321181     0.125472
-  1.07879   -1.21499    0.779199      1.3564      0.743398     0.630407
-  1.32029   -0.703685  -0.816476  …   0.523766   -1.09716      0.158386</code></pre><p>Note that the transpose function can return a lazy transpose object, so we first collect the transpose into a dense matrix. Then we transpose it again to get the efficient representation of the matrix.</p><p>We can compare the performance using the BenchmarkTools.jl package. First for the original matrix:</p><pre><code class="language-julia hljs">using BenchmarkTools
+  0.23366      0.839419    0.582987   …   1.63675     -0.43316    -0.525629
+  0.5735      -1.05017    -2.28471       -0.800295     0.224901    2.06155
+ -2.83646      0.379881    0.106056      -0.83195     -0.0164303  -0.775285
+ -0.329268     0.0290038   0.925147       0.104983     1.12402    -0.299921
+  0.00167937  -1.83773     0.0401868     -1.42668     -0.996435    0.867274
+ -1.26577      1.05565     0.24263    …   1.14213     -0.368044   -0.466048
+  0.585273     0.618513    0.860532       1.4707       0.987988    0.261019
+ -1.14499      0.649613   -1.30024        0.762588     0.484953   -0.107437
+ -0.599376     0.296687   -0.629147      -0.00253298  -0.497458   -1.82738
+  0.271515     0.68849     0.398265      -0.787649     0.594574   -0.594419
+  ⋮                                   ⋱                            ⋮
+  0.639629     0.551058    0.877031      -1.63132      0.326151    0.452327
+  0.804203     0.0293232   1.04209        0.704194    -0.17698     0.678675
+ -0.537733     0.196304    1.46728       -1.32742     -0.929905   -0.403614
+ -0.41695      0.242499   -0.161653   …   0.3818       0.051564   -0.353922
+  0.169214    -0.880386   -0.191149      -2.17055      2.87884     0.664503
+  1.83247     -1.06619    -0.319637       1.46374     -0.404021   -0.996603
+  1.71583     -1.11157     0.197183      -0.392967     1.6101      1.59511
+  0.811527     0.121352    0.406663       0.391332    -0.42798     1.02409
+ -0.873814     0.339099   -1.14386    …  -0.216397     0.25833     0.970397</code></pre><p>Note that the transpose function can return a lazy transpose object, so we first collect the transpose into a dense matrix. Then we transpose it again to get the efficient representation of the matrix.</p><p>We can compare the performance using the BenchmarkTools.jl package. First for the original matrix:</p><pre><code class="language-julia hljs">using BenchmarkTools
 solver = createLinearSolver(Kaczmarz, A; reg = L2Regularization(0.0001), iterations=100)
 @benchmark solve!(solver, b) samples = 100</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">BenchmarkTools.Trial: 100 samples with 1 evaluation per sample.
- Range <span class="sgr90">(</span><span class="sgr36"><span class="sgr1">min</span></span> … <span class="sgr35">max</span><span class="sgr90">):  </span><span class="sgr36"><span class="sgr1">28.692 ms</span></span> … <span class="sgr35"> 30.182 ms</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>min … max<span class="sgr90">): </span>0.00% … 0.00%
- Time  <span class="sgr90">(</span><span class="sgr34"><span class="sgr1">median</span></span><span class="sgr90">):     </span><span class="sgr34"><span class="sgr1">29.966 ms               </span></span><span class="sgr90">┊</span> GC <span class="sgr90">(</span>median<span class="sgr90">):    </span>0.00%
- Time  <span class="sgr90">(</span><span class="sgr32"><span class="sgr1">mean</span></span> ± <span class="sgr32">σ</span><span class="sgr90">):   </span><span class="sgr32"><span class="sgr1">29.948 ms</span></span> ± <span class="sgr32">165.202 μs</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>mean ± σ<span class="sgr90">):  </span>0.00% ± 0.00%
+ Range <span class="sgr90">(</span><span class="sgr36"><span class="sgr1">min</span></span> … <span class="sgr35">max</span><span class="sgr90">):  </span><span class="sgr36"><span class="sgr1">28.334 ms</span></span> … <span class="sgr35">28.680 ms</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>min … max<span class="sgr90">): </span>0.00% … 0.00%
+ Time  <span class="sgr90">(</span><span class="sgr34"><span class="sgr1">median</span></span><span class="sgr90">):     </span><span class="sgr34"><span class="sgr1">28.563 ms              </span></span><span class="sgr90">┊</span> GC <span class="sgr90">(</span>median<span class="sgr90">):    </span>0.00%
+ Time  <span class="sgr90">(</span><span class="sgr32"><span class="sgr1">mean</span></span> ± <span class="sgr32">σ</span><span class="sgr90">):   </span><span class="sgr32"><span class="sgr1">28.552 ms</span></span> ± <span class="sgr32">82.550 μs</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>mean ± σ<span class="sgr90">):  </span>0.00% ± 0.00%
 
-                                                  ▃▁▆<span class="sgr32">▅</span><span class="sgr34">█</span>▂▄▂      
-  ▃▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▃▁▁▁▃▁▁▁▁▁▁▁▁▁▁▁▁▁▃▃▄███<span class="sgr32">█</span><span class="sgr34">█</span>███▅▃▁▄ ▃
-  28.7 ms<span class="sgr90">         Histogram: frequency by time</span>         30.2 ms <span class="sgr1">&lt;</span>
+                            ▁█    ▆▁ ▃ <span class="sgr32"> </span> <span class="sgr34">▃</span>█  ▃ ▃  ▃ ▆▆     ▁   
+  ▄▁▄▁▇▄▁▁▁▁▄▄▄▁▁▁▁▄▁▇▄▇▇▁▇▁██▄▇▄▁██▇█▁<span class="sgr32">▄</span>▇<span class="sgr34">█</span>█▄▄█▇█▇▁█▇██▄▄▄▄▇█▇ ▄
+  28.3 ms<span class="sgr90">         Histogram: frequency by time</span>        28.7 ms <span class="sgr1">&lt;</span>
 
  Memory estimate<span class="sgr90">: </span><span class="sgr33">17.30 KiB</span>, allocs estimate<span class="sgr90">: </span><span class="sgr33">504</span>.</code></pre><p>And then for the efficient matrix:</p><pre><code class="language-julia hljs">solver_eff = createLinearSolver(Kaczmarz, A_eff; reg = L2Regularization(0.0001), iterations=100)
 @benchmark solve!(solver_eff, b) samples = 100</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">BenchmarkTools.Trial: 100 samples with 1 evaluation per sample.
- Range <span class="sgr90">(</span><span class="sgr36"><span class="sgr1">min</span></span> … <span class="sgr35">max</span><span class="sgr90">):  </span><span class="sgr36"><span class="sgr1">1.840 ms</span></span> … <span class="sgr35"> 1.950 ms</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>min … max<span class="sgr90">): </span>0.00% … 0.00%
- Time  <span class="sgr90">(</span><span class="sgr34"><span class="sgr1">median</span></span><span class="sgr90">):     </span><span class="sgr34"><span class="sgr1">1.862 ms              </span></span><span class="sgr90">┊</span> GC <span class="sgr90">(</span>median<span class="sgr90">):    </span>0.00%
- Time  <span class="sgr90">(</span><span class="sgr32"><span class="sgr1">mean</span></span> ± <span class="sgr32">σ</span><span class="sgr90">):   </span><span class="sgr32"><span class="sgr1">1.867 ms</span></span> ± <span class="sgr32">18.849 μs</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>mean ± σ<span class="sgr90">):  </span>0.00% ± 0.00%
+ Range <span class="sgr90">(</span><span class="sgr36"><span class="sgr1">min</span></span> … <span class="sgr35">max</span><span class="sgr90">):  </span><span class="sgr36"><span class="sgr1">1.363 ms</span></span> … <span class="sgr35"> 1.437 ms</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>min … max<span class="sgr90">): </span>0.00% … 0.00%
+ Time  <span class="sgr90">(</span><span class="sgr34"><span class="sgr1">median</span></span><span class="sgr90">):     </span><span class="sgr34"><span class="sgr1">1.374 ms              </span></span><span class="sgr90">┊</span> GC <span class="sgr90">(</span>median<span class="sgr90">):    </span>0.00%
+ Time  <span class="sgr90">(</span><span class="sgr32"><span class="sgr1">mean</span></span> ± <span class="sgr32">σ</span><span class="sgr90">):   </span><span class="sgr32"><span class="sgr1">1.376 ms</span></span> ± <span class="sgr32">11.193 μs</span>  <span class="sgr90">┊</span> GC <span class="sgr90">(</span>mean ± σ<span class="sgr90">):  </span>0.00% ± 0.00%
 
-           ██▂ <span class="sgr34">█</span>▂ ▃<span class="sgr32"> </span>                                          
-  ▇▁▄▄▁▄███████<span class="sgr34">█</span>███<span class="sgr32">█</span>▅▇▄▇▄▁▁▄▄▄▅▄▅▁▁▄▁▁▄▁▁▁▁▁▄▄▅▁▁▁▁▁▁▄▁▁▁▁▁▄ ▄
-  1.84 ms<span class="sgr90">        Histogram: frequency by time</span>        1.93 ms <span class="sgr1">&lt;</span>
+    ▁ ▁▄▁▃█▁▄<span class="sgr34">▄</span>▁<span class="sgr32">▄</span>▆                                             
+  ▇▇█▇███████<span class="sgr34">█</span>█<span class="sgr32">█</span>█▄▇▇▇▇▄▇▄▄▄▄▁▄▁▁▄▁▄▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▄▁▁▁▄ ▄
+  1.36 ms<span class="sgr90">        Histogram: frequency by time</span>        1.42 ms <span class="sgr1">&lt;</span>
 
- Memory estimate<span class="sgr90">: </span><span class="sgr33">17.31 KiB</span>, allocs estimate<span class="sgr90">: </span><span class="sgr33">505</span>.</code></pre><p>We can also combine the efficient matrix with a weighting matrix, as is shown in the <a href="../weighting/">Weighting</a> example.</p><p>Custom operators need to implement the <code>dot_with_matrix_row</code> function to be used with the Kaczmarz solver. Ideally, such an implementation is allocation free.</p><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../gpu_acceleration/">« GPU Acceleration</a><a class="docs-footer-nextpage" href="../callbacks/">Callbacks »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 5 December 2026 13:39">Saturday 5 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+ Memory estimate<span class="sgr90">: </span><span class="sgr33">17.31 KiB</span>, allocs estimate<span class="sgr90">: </span><span class="sgr33">505</span>.</code></pre><p>We can also combine the efficient matrix with a weighting matrix, as is shown in the <a href="../weighting/">Weighting</a> example.</p><p>Custom operators need to implement the <code>dot_with_matrix_row</code> function to be used with the Kaczmarz solver. Ideally, such an implementation is allocation free.</p><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../gpu_acceleration/">« GPU Acceleration</a><a class="docs-footer-nextpage" href="../callbacks/">Callbacks »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 9 December 2026 16:38">Wednesday 9 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>

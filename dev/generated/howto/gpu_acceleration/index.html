@@ -5,22 +5,22 @@ A = gpu(rand(Float32, 32, 16))
 x = gpu(rand(Float32, 16))
 b = A*x;</code></pre><p>Solvers adapt their states based on the type of the given measurement vector. This means that the solver will automatically switch to GPU acceleration if a GPU array is passed as the measurement vector.</p><pre><code class="language-julia hljs">solver = createLinearSolver(CGNR, A; reg = L2Regularization(0.0001), iterations=32);
 x_approx = solve!(solver, b)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">16-element Vector{Float32}:
- 0.5508131
- 0.5956014
- 0.21242379
- 0.40009442
- 0.13796796
- 0.7664677
- 0.054550238
- 0.56271875
- 0.827886
- 0.45137325
- 0.14524046
- 0.9770286
- 0.4689651
- 0.57361776
- 0.3221873
- 0.96254605</code></pre><p>This adaption does not include the operator. So if we want to compare with CPU result, we need to construct a new solver with a CPU operator.</p><pre><code class="language-julia hljs">solver = createLinearSolver(CGNR, Array(A); reg = L2Regularization(0.0001), iterations=32);
+ 0.5973241
+ 0.37907925
+ 0.90572464
+ 0.87186253
+ 0.5681567
+ 0.73437625
+ 0.7754529
+ 0.5805152
+ 0.5756305
+ 0.061298497
+ 0.01900509
+ 0.50399673
+ 0.7504602
+ 0.53117687
+ 0.35527954
+ 0.66945845</code></pre><p>This adaption does not include the operator. So if we want to compare with CPU result, we need to construct a new solver with a CPU operator.</p><pre><code class="language-julia hljs">solver = createLinearSolver(CGNR, Array(A); reg = L2Regularization(0.0001), iterations=32);
 x_cpu = solve!(solver, Array(b))
 isapprox(Array(x_approx), x_cpu)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">true</code></pre><h2 id="Moving-a-CGNR-Solver-with-Adapt.jl"><a class="docs-heading-anchor" href="#Moving-a-CGNR-Solver-with-Adapt.jl">Moving a CGNR Solver with Adapt.jl</a><a id="Moving-a-CGNR-Solver-with-Adapt.jl-1"></a><a class="docs-heading-anchor-permalink" href="#Moving-a-CGNR-Solver-with-Adapt.jl" title="Permalink"></a></h2><p>A <code>CGNR</code> solver can also be adapted to the target backend with <a href="https://github.com/JuliaGPU/Adapt.jl">Adapt.jl</a> before solving:</p><pre><code class="language-julia hljs">using Adapt
 cpu_solver = createLinearSolver(CGNR, Array(A); reg = L2Regularization(0.0001), iterations=32);
@@ -47,26 +47,26 @@ LinearOperators.storage_type(A)</code></pre><pre class="documenter-example-outpu
 reg = TVRegularization(0.01; shape=size(image))
 solver = createLinearSolver(FISTA, A; reg=reg, iterations=20)
 img_approx = solve!(solver,b);</code></pre><p>To visualize the reconstructed image, we need to reshape the result vector to the correct shape and convert it to a CPU array:</p><pre><code class="language-julia hljs">img_approx = reshape(Array(img_approx),size(image))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">32×32 Matrix{Float32}:
- 0.00205861   0.00225858   0.00261982   …  0.00038001   0.000351711
- 0.00203308   0.00223893   0.00261523      0.000498576  0.000470017
- 0.00203985   0.00225841   0.00266647      0.000760626  0.000727224
- 0.00217043   0.00241164   0.00288659      0.00118794   0.00113559
- 0.00245359   0.0027519    0.00337591      0.00181344   0.00168757
- 0.00287705   0.00331759   0.00420628   …  0.00273687   0.00243514
- 0.00350727   0.00416273   0.00535007      0.00408702   0.0035416
- 0.00446676   0.00524582   0.00652687      0.0058316    0.00513554
- 0.00571725   0.00631595   0.00738248      0.00785608   0.00718364
- 0.006957     0.00716496   0.00750503      0.00987554   0.00953884
- ⋮                                      ⋱  ⋮            
- 0.00765317   0.00858885   0.00865741      0.00924327   0.00843493
- 0.00537056   0.00625547   0.00701468      0.00741244   0.00658495
- 0.00357424   0.00423135   0.0052446    …  0.0055342    0.00495557
- 0.00235307   0.00277788   0.00355235      0.00403084   0.00373278
- 0.00167129   0.00191111   0.00239808      0.00295877   0.00286436
- 0.00130673   0.00144053   0.00174106      0.00222852   0.0022206
- 0.00106491   0.00115      0.00136604      0.00171058   0.00173062
- 0.000874094  0.000939132  0.0011229    …  0.00135801   0.00139129
- 0.000754792  0.000815351  0.000990041     0.00117973   0.00122072</code></pre><p>We will again use CairoMakie for visualization:</p><pre><code class="language-julia hljs">using CairoMakie
+ 0.00119003   0.0013057   0.00152638  0.00184995  …  0.000963241  0.000960717
+ 0.0012123    0.00133938  0.0015901   0.00196387     0.00105921   0.00105064
+ 0.00131937   0.00148137  0.00180153  0.00227438     0.0012288    0.001203
+ 0.00159485   0.00184579  0.00231797  0.00298409     0.00148312   0.0014181
+ 0.00212489   0.00254734  0.00330742  0.00423822     0.00189339   0.0017378
+ 0.00306898   0.00373169  0.00475195  0.00549741  …  0.00260868   0.00226771
+ 0.00468957   0.00550889  0.00634663  0.00582028     0.0037324    0.00312637
+ 0.0068933    0.00766842  0.00778341  0.0167797      0.00510671   0.00434248
+ 0.00860937   0.00830396  0.0087298   0.0182969      0.00635469   0.00569141
+ 0.00945753   0.0104274   0.0117861   0.0202873      0.00709951   0.00693053
+ ⋮                                                ⋱  ⋮            
+ 0.00582982   0.00678949  0.00833327  0.00881599     0.0102213    0.00938959
+ 0.00409612   0.00485702  0.00618018  0.00737306     0.00849357   0.00767158
+ 0.0030101    0.00349543  0.00448951  0.00570705  …  0.00700616   0.00621023
+ 0.0022779    0.00256419  0.00316846  0.00414334     0.00553673   0.00498068
+ 0.00174228   0.00192524  0.0022641   0.00285731     0.0042425    0.00393204
+ 0.00136028   0.00150665  0.00173385  0.00209168     0.00317674   0.00305648
+ 0.00110968   0.00124327  0.0014419   0.0017085      0.0024241    0.00240305
+ 0.000969337  0.00109132  0.0012782   0.00151091  …  0.00196023   0.00196656
+ 0.00091869   0.00103185  0.00120759  0.00141778     0.00174221   0.00175168</code></pre><p>We will again use CairoMakie for visualization:</p><pre><code class="language-julia hljs">using CairoMakie
 function plot_image(figPos, img; title = &quot;&quot;, width = 150, height = 150)
   ax = CairoMakie.Axis(figPos; yreversed=true, title, width, height)
   hidedecorations!(ax)
@@ -79,4 +79,4 @@ samplingMask[sampledIndices] .= true
 plot_image(fig[1,2], image .* samplingMask, title = &quot;Sampled Image&quot;)
 plot_image(fig[1,3], img_approx, title = &quot;Reconstructed Image&quot;)
 resize_to_layout!(fig)
-fig</code></pre><img src="b79b4879.png" alt="Example block output" width="518" height="202"/><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../multi_threading/">« Multi-Threading</a><a class="docs-footer-nextpage" href="../efficient_kaczmarz/">Efficient Kaczmarz »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 5 December 2026 13:39">Saturday 5 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+fig</code></pre><img src="613a2b66.png" alt="Example block output" width="518" height="202"/><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../multi_threading/">« Multi-Threading</a><a class="docs-footer-nextpage" href="../efficient_kaczmarz/">Efficient Kaczmarz »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 9 December 2026 16:38">Wednesday 9 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
