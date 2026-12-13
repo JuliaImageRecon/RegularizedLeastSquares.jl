@@ -103,10 +103,10 @@ ADMM differs from ISTA-type algorithms in the sense that the proximal operation 
 
     Adapt.adapt(target, solver::ADMM)
 
-adapts the operators, regularization terms, `regTrafo` and the single-column state of the solver to `target` (e.g. `CuArray`).
+adapts the operators, regularization terms, `regTrafo` and the state of the solver to `target` (e.g. `CuArray`).
 An already iterated solver continues from its iteration and its current `rho`. The per-term convergence values stay on the host.
 Each operator and `regTrafo` must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves it unchanged, and arrays already on `target`
-may be shared with the original solver. The default `opEye` `regTrafo` is left as is, and a solver initialized with a matrix (multi-column state) cannot be adapted.
+may be shared with the original solver. The default `opEye` `regTrafo` is left as is.
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """

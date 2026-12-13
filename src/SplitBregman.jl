@@ -104,8 +104,8 @@ Like ADMM, SplitBregman differs from ISTA-type algorithms in the sense that the 
 
     Adapt.adapt(target, solver::SplitBregman)
 
-adapts the operators, regularization terms, `regTrafo`, the preconditioner and the state of the solver to `target` (e.g. `CuArray`),
-including the per-column states of a solver initialized with a matrix. An already iterated solver continues from its outer and inner
+adapts the operators, regularization terms, `regTrafo`, the preconditioner and the state of the solver to `target` (e.g. `CuArray`).
+An already iterated solver continues from its outer and inner
 iteration with its `rho`. The per-term convergence values stay on the host. Each operator and `regTrafo` must support Adapt.jl, otherwise
 `Adapt.adapt` throws or leaves it unchanged, and arrays already on `target` may be shared with the original solver. The default `opEye`
 `regTrafo` is left as is.

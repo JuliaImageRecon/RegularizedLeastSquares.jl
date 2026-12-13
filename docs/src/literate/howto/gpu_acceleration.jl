@@ -30,7 +30,7 @@ gpu_solver = Adapt.adapt(gpu, cpu_solver)
 x_adapted = solve!(gpu_solver, b)
 isapprox(Array(x_adapted), x_cpu)
 
-# Each operator of the solver must support Adapt.jl. All solvers can be adapted in the same way, also after some iterations; `PseudoInverse` moves its stored SVD without recomputing it, `DirectSolver` needs `lu` on the target array type to solve, and a greedy randomized `Kaczmarz` only runs on the CPU.
+# Each operator of the solver must support Adapt.jl. A solver can also be adapted after some iterations and continues where it was; `PseudoInverse` moves its stored SVD without recomputing it, `DirectSolver` needs `lu` on the target array type to solve, and a greedy randomized `Kaczmarz` only runs on the CPU.
 
 # The built-in regularization terms can be adapted on their own. This includes the internal cache of an already used `TVRegularization`. Masks and image geometry stay on the host:
 tv = TVRegularization(0.01f0; shape = (4, 4))
