@@ -42,7 +42,7 @@ solve!(solver, b) do solver, iteration
 end
 # In the callback we have to copy the solution, as the solver will update it in place.
 # As is explained in the solver section, each features fields that are intended to be immutable during a `solve!` call and a state that is modified in each iteration.
-# Depending on the solvers parameters and the measurement input, the state can differ in its fields and their type. Ideally, one tries to avoid accessing the state directly and uses the provided functions to access the state.
+# Depending on the solvers parameters and the array type of the operator, the state can differ in its fields and their type. Ideally, one tries to avoid accessing the state directly and uses the provided functions to access the state.
 
 # The resulting figure shows the reconstructed image after 0, 4, 8, 12, 16 and 20 iterations:
 resize_to_layout!(fig)
