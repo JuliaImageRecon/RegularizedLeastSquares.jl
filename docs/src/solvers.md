@@ -85,7 +85,7 @@ end
 ```
 States are subtypes of the parametric `AbstractSolverState{S}` type. Each solver has a constructor that takes its
 state, `Solver(state, A; kwargs...)`, and the usual constructor `Solver(A; kwargs...)` creates the default state and
-calls it. The default state has vectors in the storage of the operator (see [`solverprototype`](@ref)): a solver for a
+calls it. The default state has vectors in the storage of the operator (see [`solverprototype`](@ref RegularizedLeastSquares.solverprototype)): a solver for a
 GPU operator iterates on the GPU. The state of a solver does not change its type afterwards: the data `b` given to
 `init!` or `solve!` must fit its vectors, and a solver is moved to another array type as a whole with `Adapt.adapt`.
 
