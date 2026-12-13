@@ -13,24 +13,24 @@ A = gpu(rand(Float32, 32, 16))
 x = gpu(rand(Float32, 16))
 b = A*x;
 
-# Solvers adapt their states based on the type of the given measurement vector. This means that the solver will automatically switch to GPU acceleration if a GPU array is passed as the measurement vector.
+# A solver creates its state, such as the current solution, in the storage of the operator: for a GPU operator, the solver iterates on the GPU.
 solver = createLinearSolver(CGNR, A; reg = L2Regularization(0.0001), iterations=32);
 x_approx = solve!(solver, b)
 
-# This adaption does not include the operator. So if we want to compare with CPU result, we need to construct a new solver with a CPU operator.
+# The state of a solver keeps its array type, so the measurement vector has to be an array of the same type. To compare with the CPU result, we construct a solver with a CPU operator:
 solver = createLinearSolver(CGNR, Array(A); reg = L2Regularization(0.0001), iterations=32);
 x_cpu = solve!(solver, Array(b))
 isapprox(Array(x_approx), x_cpu)
 
-# ## Moving a CGNR Solver with Adapt.jl
-# A `CGNR` solver can also be adapted to the target backend with [Adapt.jl](https://github.com/JuliaGPU/Adapt.jl) before solving:
+# ## Moving a Solver with Adapt.jl
+# To move an existing solver to another backend, it is adapted with [Adapt.jl](https://github.com/JuliaGPU/Adapt.jl), which moves its operators, regularization terms and state together:
 using Adapt
 cpu_solver = createLinearSolver(CGNR, Array(A); reg = L2Regularization(0.0001), iterations=32);
 gpu_solver = Adapt.adapt(gpu, cpu_solver)
 x_adapted = solve!(gpu_solver, b)
 isapprox(Array(x_adapted), x_cpu)
 
-# Each operator of the solver must support Adapt.jl. `FISTA`, `OptISTA`, `POGM`, `ADMM`, `SplitBregman`, `Kaczmarz`, `DirectSolver` and `PseudoInverse` can be adapted in the same way, `FISTA`, `OptISTA`, `POGM`, `ADMM`, `SplitBregman` and `Kaczmarz` also after some iterations; `PseudoInverse` moves its stored SVD without recomputing it, `DirectSolver` needs `lu` on the target array type to solve, and a greedy randomized `Kaczmarz` only runs on the CPU. Other solvers do not support `Adapt.adapt` yet.
+# Each operator of the solver must support Adapt.jl. All solvers can be adapted in the same way, also after some iterations; `PseudoInverse` moves its stored SVD without recomputing it, `DirectSolver` needs `lu` on the target array type to solve, and a greedy randomized `Kaczmarz` only runs on the CPU.
 
 # The built-in regularization terms can be adapted on their own. This includes the internal cache of an already used `TVRegularization`. Masks and image geometry stay on the host:
 tv = TVRegularization(0.01f0; shape = (4, 4))

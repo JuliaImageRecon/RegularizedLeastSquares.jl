@@ -292,8 +292,7 @@ function testSplitBregmanAdaptResume(; elType=Float64)
     A = randn(elType, 20, 8)
     Q1, Q2 = (Matrix{elType}(qr(randn(rT, 8, 8)).Q) for _ in 1:2)
     # measurements of images that are positive after Q2, so the projected solution does not collapse to zero
-    B = A * Q2' * rand(rT, 8, 2)
-    b = B[:, 1]
+    b = A * Q2' * rand(rT, 8)
     reg = [TransformedRegularization(L1Regularization(rT(1e-3)), Q1), L1Regularization(rT(1e-3)), TransformedRegularization(PositiveRegularization(), Q2)]
     regTrafo = [randn(elType, 8, 8), Matrix{elType}(I, 8, 8)]
     precon = Diagonal(elType.(1 .+ rand(rT, 8)))
@@ -329,21 +328,10 @@ function testSplitBregmanAdaptResume(; elType=Float64)
         @test solversolution(S_adapted) isa adaptType
         @test Array(solversolution(S_adapted)) ≈ solversolution(S) rtol = 1e-4
     end
-    # a solver holding the states of several columns is adapted with them
-    S = createLinearSolver(SplitBregman, A; kwargs...)
-    init!(S, B)
-    iterate(S)
-    S_adapted = Adapt.adapt(adaptType, S)
-    @test S_adapted.state isa SequentialState
-    @test all(s -> s.x isa adaptType, S_adapted.state.states)
-    for _ in S_adapted end
-    for _ in S end
-    @test Array(solversolution(S_adapted)) ≈ solversolution(S) rtol = 1e-4
-    # a fresh solver solves vector and matrix right-hand sides on the target
+    # a fresh solver solves on the target
     S = createLinearSolver(SplitBregman, A; kwargs...)
     S_adapted = Adapt.adapt(adaptType, S)
     @test Array(solve!(S_adapted, adaptType(b))) ≈ solve!(S, b) rtol = 1e-4
-    @test Array(solve!(S_adapted, adaptType(B))) ≈ solve!(S, B) rtol = 1e-4
 end
 
 # A partly iterated CGNR with a normalized, auto-scaled L2 term and a transformed projection, moved with
@@ -407,8 +395,7 @@ function testADMMAdaptResume(; elType=Float64)
     A = randn(elType, 20, 8)
     Q1, Q2 = (Matrix{elType}(qr(randn(rT, 8, 8)).Q) for _ in 1:2)
     # measurements of images that are positive after Q2, so the projected solution does not collapse to zero
-    B = A * Q2' * rand(rT, 8, 2)
-    b = B[:, 1]
+    b = A * Q2' * rand(rT, 8)
     reg = [TransformedRegularization(L1Regularization(rT(1e-3)), Q1), L1Regularization(rT(1e-3)), TransformedRegularization(PositiveRegularization(), Q2)]
     regTrafo = [randn(elType, 8, 8), Matrix{elType}(I, 8, 8)]
     kwargs = (; reg, regTrafo, rho=1e6, vary_rho=:balance, iterations=50)
@@ -440,14 +427,11 @@ function testADMMAdaptResume(; elType=Float64)
         @test solversolution(S_adapted) isa adaptType
         @test Array(solversolution(S_adapted)) ≈ solversolution(S) rtol = 1e-4
     end
-    # a fresh solver solves vector and matrix right-hand sides on the target
+    # a fresh solver solves on the target
     S = createLinearSolver(ADMM, A; kwargs...)
     S_adapted = Adapt.adapt(adaptType, S)
     @test S_adapted.A isa adaptType
     @test Array(solve!(S_adapted, adaptType(b))) ≈ solve!(S, b) rtol = 1e-4
-    @test Array(solve!(S_adapted, adaptType(B))) ≈ solve!(S, B) rtol = 1e-4
-    # a solver holding the states of several columns is not adapted
-    @test_throws Exception Adapt.adapt(adaptType, S)
 end
 
 # DirectSolver and PseudoInverse with an L2 term and a transformed projection, moved with Adapt.adapt. DirectSolver

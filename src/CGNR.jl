@@ -60,7 +60,7 @@ for `solve!` must fit its vectors; to move the solver to another array type, use
     Adapt.adapt(target, solver::CGNR)
 
 adapts the operators, regularization and state of the solver to `target` (e.g. `CuArray`). Adapt the solver to the
-target backend before solving; each operator must support Adapt.jl. Of the solvers, `CGNR`, `FISTA`, `OptISTA`, `POGM`, `ADMM`, `SplitBregman`, `Kaczmarz`, `OSSART`, `DirectSolver` and `PseudoInverse` support `Adapt.adapt`.
+target backend before solving; each operator must support Adapt.jl. All solvers support `Adapt.adapt`.
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
