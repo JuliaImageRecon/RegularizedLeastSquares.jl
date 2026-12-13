@@ -1,6 +1,6 @@
 export OSSART
 
-mutable struct OSSART{matT, B, W, T, R, RN} <: AbstractRowActionSolver
+mutable struct OSSART{matT, B, W, T, R, RN, ST <: AbstractSolverState} <: AbstractRowActionSolver
   A::matT
   blocks::B
   invrowsums::W
@@ -10,7 +10,7 @@ mutable struct OSSART{matT, B, W, T, R, RN} <: AbstractRowActionSolver
   reg::Vector{RN}
   normalizeReg::AbstractRegularizationNormalization
   iterations::Int64
-  state::AbstractSolverState{<:OSSART}
+  state::ST
 end
 
 mutable struct OSSARTState{T, vecT <: AbstractArray} <: AbstractSolverState{OSSART}
@@ -23,7 +23,28 @@ mutable struct OSSARTState{T, vecT <: AbstractArray} <: AbstractSolverState{OSSA
 end
 
 """
+    OSSARTState(x, M, m)
+
+creates the state of an `OSSART` solver with vectors like `x` (its array type, eltype and length) for an operator with
+`M` rows and blocks of at most `m` rows.
+"""
+OSSARTState(x::AbstractVector{T}, M::Integer, m::Integer) where T =
+  OSSARTState(similar(x), similar(x, M), similar(x, m), similar(x), 0, zero(real(T)))
+
+function Adapt.adapt_structure(to, solver::OSSART)
+  # adapt each term, not the vector itself, which would become an array of terms on the target
+  constr = identity.(AbstractRegularization[Adapt.adapt(to, r) for r in solver.constr])
+  reg = identity.(AbstractRegularization[Adapt.adapt(to, r) for r in solver.reg])
+  return OSSART(Adapt.adapt(to, solver.A), Adapt.adapt(to, solver.blocks), map(w -> Adapt.adapt(to, w), solver.invrowsums),
+    map(w -> Adapt.adapt(to, w), solver.invcolsums), solver.relaxation, constr, reg, solver.normalizeReg, solver.iterations,
+    Adapt.adapt(to, solver.state))
+end
+Adapt.adapt_structure(to, state::OSSARTState) = OSSARTState(Adapt.adapt(to, state.x), Adapt.adapt(to, state.b),
+  Adapt.adapt(to, state.r), Adapt.adapt(to, state.dx), state.iteration, state.ressq)
+
+"""
     OSSART(A; blocks = RowBlockOp([A]), weights = nothing, relaxation = 1, reg = nothing, normalizeReg = NoNormalization(), iterations = 10)
+    OSSART(state, A; blocks, weights, relaxation, reg, normalizeReg, iterations)
 
 creates an `OSSART` object for the forward operator `A`: the ordered-subset simultaneous algebraic reconstruction
 technique (Wang & Jiang 2004), with SIRT (one block, Gilbert 1972) and SART (blocks of one view, Andersen & Kak 1984)
@@ -63,17 +84,30 @@ The residual that `solverconvergence` reports for a pass is `sqrt(Σ_k ‖b_k �
 before the update of that block. It shows the progress without an additional product with `A`, but it is not the
 residual of the iterate after the pass (for one block, it is the residual of the iterate before the pass).
 
+The first form creates the state, an [`OSSARTState`](@ref) with vectors in the storage of `A` (see
+[`solverprototype`](@ref)), and calls the second, which takes a given state, e.g. of another type
+`<: AbstractSolverState{OSSART}`. The type of the state is fixed: data `b` for `solve!` must fit its vectors; to move the
+solver to another array type, use `Adapt.adapt`, which adapts the operator, the blocks, the weights, the regularization
+terms and the state.
+
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
-function OSSART(A; blocks::RowBlockOp = RowBlockOp([A]), weights = nothing, relaxation::Real = 1, reg = nothing,
-                normalizeReg::AbstractRegularizationNormalization = NoNormalization(), iterations::Int = 10)
+function OSSART(A; blocks::RowBlockOp = RowBlockOp([A]), kwargs...)
+  m = maximum(length, blocks.rows)
+  state = OSSARTState(solverprototype(A, eltype(A), size(A, 2)), size(A, 1), m)
+  return OSSART(state, A; blocks, kwargs...)
+end
+
+function OSSART(state::AbstractSolverState{<:OSSART}, A; blocks::RowBlockOp = RowBlockOp([A]), weights = nothing,
+                relaxation::Real = 1, reg = nothing, normalizeReg::AbstractRegularizationNormalization = NoNormalization(),
+                iterations::Int = 10)
   0 < relaxation < 2 || throw(ArgumentError("the relaxation must lie in (0, 2), got $relaxation"))
   size(blocks) == size(A) || throw(DimensionMismatch("blocks of size $(size(blocks)) for an operator of size $(size(A))"))
   T = real(eltype(A))
-  blocks = rowblocks(blocks)
-  weights = isnothing(weights) ? [sart_weights(op) for (op, _) in blocks] : weights
-  length(weights) == length(blocks) || throw(ArgumentError("$(length(weights)) weights for $(length(blocks)) blocks"))
-  for (k, (w, (_, rows))) in enumerate(zip(weights, blocks))
+  nblocks = length(blocks.ops)
+  weights = isnothing(weights) ? [sart_weights(op) for op in blocks.ops] : weights
+  length(weights) == nblocks || throw(ArgumentError("$(length(weights)) weights for $nblocks blocks"))
+  for (k, (w, rows)) in enumerate(zip(weights, blocks.rows))
     length(w[1]) == length(rows) && length(w[2]) == size(A, 2) || throw(DimensionMismatch(
       "weights of block $k have lengths $(length(w[1])) and $(length(w[2])), expected $(length(rows)) and $(size(A, 2))"))
   end
@@ -89,9 +123,6 @@ function OSSART(A; blocks::RowBlockOp = RowBlockOp([A]), weights = nothing, rela
   length(reg) > 1 && error("OSSART does not allow for more than one additional regularization term, found $(length(reg))")
   other = identity.(AbstractRegularization[r for r in reg])
 
-  m = maximum(length(rows) for (_, rows) in blocks)
-  x = zeros(eltype(A), size(A, 2))
-  state = OSSARTState(x, zeros(eltype(A), size(A, 1)), zeros(eltype(A), m), similar(x), 0, zero(T))
   return OSSART(A, blocks, invrowsums, invcolsums, T(relaxation), constr, other, normalizeReg, iterations, state)
 end
 
@@ -107,22 +138,12 @@ end
 
 inverse_or_zero(::Type{T}, w) where T = map(v -> v > 0 ? inv(T(real(v))) : zero(T), w)
 
-function init!(solver::OSSART, state::OSSARTState{T, vecT}, b::otherT; kwargs...) where {T, vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  bb = similar(b, size(state.b)...)
-  r = similar(b, size(state.r)...)
-  dx = similar(b, size(state.dx)...)
-  state = OSSARTState(x, bb, r, dx, state.iteration, state.ressq)
-  solver.state = state
-  init!(solver, state, b; kwargs...)
-end
-
 """
     init!(solver::OSSART, b; x0 = 0)
 
 (re-) initializes the OSSART iterator; `x0` is the start vector.
 """
-function init!(solver::OSSART, state::OSSARTState{T, vecT}, b::vecT; x0 = 0) where {T, vecT <: AbstractVector}
+function init!(solver::OSSART, state::OSSARTState{T}, b::AbstractVector; x0 = 0) where T
   solver.reg = normalize(solver, solver.normalizeReg, solver.reg, solver.A, b)
   state.x .= x0
   state.b .= b
@@ -136,7 +157,7 @@ solverconvergence(state::OSSARTState) = (; :residual => sqrt(state.ressq))
 function iterate(solver::OSSART, state::OSSARTState)
   if done(solver, state) return nothing end
   state.ressq = zero(state.ressq)
-  for (k, (op, rows)) in enumerate(solver.blocks)
+  for (k, (op, rows)) in enumerate(zip(solver.blocks.ops, solver.blocks.rows))
     r = view(state.r, 1:length(rows))
     mul!(r, op, state.x)
     r .= view(state.b, rows) .- r

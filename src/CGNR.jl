@@ -1,13 +1,13 @@
 export cgnr, CGNR
 
-mutable struct CGNR{matT,opT, R,PR} <: AbstractKrylovSolver
+mutable struct CGNR{matT,opT, R,PR, ST <: AbstractSolverState} <: AbstractKrylovSolver
   A::matT
   AHA::opT
   L2::R
   constr::PR
   normalizeReg::AbstractRegularizationNormalization
   iterations::Int64
-  state::AbstractSolverState{<:CGNR}
+  state::ST
 end
 
 mutable struct CGNRState{T, Tc, vecTc} <: AbstractSolverState{CGNR} where {T, Tc <: Union{T, Complex{T}}, vecTc<:AbstractArray{Tc}}
@@ -24,10 +24,24 @@ mutable struct CGNRState{T, Tc, vecTc} <: AbstractSolverState{CGNR} where {T, Tc
 end
 
 """
+    CGNRState(x; relTol = eps(real(eltype(x))))
+
+creates the state of a `CGNR` solver with vectors like `x` (its array type, eltype and length).
+"""
+function CGNRState(x::AbstractVector{Tc}; relTol::Real = eps(real(Tc))) where Tc
+  T = real(Tc)
+  return CGNRState(similar(x), similar(x), similar(x), similar(x), zero(Tc), zero(Tc), zero(Tc), 0, T(relTol), zero(T))
+end
+
+"""
     CGNR(A; AHA = A' * A, reg = L2Regularization(zero(real(eltype(AHA)))), normalizeReg = NoNormalization(), iterations = 10, relTol = eps(real(eltype(AHA))))
     CGNR( ; AHA = ,       reg = L2Regularization(zero(real(eltype(AHA)))), normalizeReg = NoNormalization(), iterations = 10, relTol = eps(real(eltype(AHA))))
+    CGNR(state, A; AHA = A' * A, reg, normalizeReg, iterations)
 
-creates an `CGNR` object for the forward operator `A` or normal operator `AHA`.
+creates an `CGNR` object for the forward operator `A` or normal operator `AHA`. The first two forms create the state,
+a [`CGNRState`](@ref) with vectors in the storage of `AHA` (see [`solverprototype`](@ref)), and call the third, which
+takes a given state, e.g. of another type `<: AbstractSolverState{CGNR}`. The type of the state is fixed: data `b`
+for `solve!` must fit its vectors; to move the solver to another array type, use `Adapt.adapt`.
 
 # Required Arguments
   * `A`                                                 - forward operator
@@ -46,29 +60,25 @@ creates an `CGNR` object for the forward operator `A` or normal operator `AHA`.
     Adapt.adapt(target, solver::CGNR)
 
 adapts the operators, regularization and state of the solver to `target` (e.g. `CuArray`). Adapt the solver to the
-target backend before solving; each operator must support Adapt.jl. Of the solvers, `CGNR`, `FISTA`, `OptISTA`, `POGM`, `ADMM`, `SplitBregman`, `Kaczmarz`, `DirectSolver` and `PseudoInverse` support `Adapt.adapt` so far.
+target backend before solving; each operator must support Adapt.jl.
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 CGNR(; AHA, kwargs...) = CGNR(nothing; AHA = AHA, kwargs...)
 
-function CGNR(A
+function CGNR(A; AHA = A'*A, relTol::Real = eps(real(eltype(AHA))), kwargs...)
+  state = CGNRState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); relTol)
+  return CGNR(state, A; AHA, kwargs...)
+end
+
+function CGNR(state::AbstractSolverState{<:CGNR}, A
             ; AHA = A'*A
             , reg = L2Regularization(zero(real(eltype(AHA))))
             , normalizeReg::AbstractRegularizationNormalization = NoNormalization()
             , iterations::Int = 10
-            , relTol::Real = eps(real(eltype(AHA)))
             )
 
   T = eltype(AHA)
-
-  x = Vector{T}(undef, size(AHA, 2))
-  x₀ = similar(x)     #temporary vector
-  pl = similar(x)     #temporary vector
-  vl = similar(x)     #temporary vector
-  αl = zero(T)        #temporary scalar
-  βl = zero(T)        #temporary scalar
-  ζl = zero(T)        #temporary scalar
 
   # Prepare regularization terms
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
@@ -90,20 +100,7 @@ function CGNR(A
   end
   other = identity.(other)
 
-  state = CGNRState(x, x₀, pl, vl, αl, βl, ζl, 0, real(T)(relTol), zero(real(T)))
-
   return CGNR(A, AHA, L2, other, normalizeReg, iterations, state)
-end
-
-function init!(solver::CGNR, state::CGNRState{T, Tc, vecTc}, b::otherTc; kwargs...) where {T, Tc, vecTc, otherTc <: AbstractVector{Tc}}
-  x = similar(b, size(state.x)...)
-  x₀ = similar(b, size(state.x₀)...)
-  pl = similar(b, size(state.pl)...)
-  vl = similar(b, size(state.vl)...)
-
-  state = CGNRState(x, x₀, pl, vl, state.αl, state.βl, state.ζl, state.iteration, state.relTol, state.z0)
-  solver.state = state
-  init!(solver, state, b; kwargs...)
 end
 
 """
@@ -111,7 +108,7 @@ end
 
 (re-) initializes the CGNR iterator
 """
-function init!(solver::CGNR, state::CGNRState{T, Tc, vecTc}, b::vecTc; x0 = 0) where {T, Tc <: Union{T, Complex{T}}, vecTc<:AbstractVector{Tc}}
+function init!(solver::CGNR, state::CGNRState, b::AbstractVector; x0 = 0)
   state.pl .= 0     #temporary vector
   state.vl .= 0     #temporary vector
   state.αl  = 0     #temporary scalar

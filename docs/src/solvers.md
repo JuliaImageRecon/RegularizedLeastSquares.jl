@@ -68,12 +68,12 @@ The type hierarchy is further differentiated into solver categories such as `Abs
 
 The fields of a solver can be divided into two groups. The first group are intended to be immutable fields that do not change during iterations, the second group are mutable fields that do change. Examples of the first group are the operator itself and examples of the second group are the current solution or the number of the current iteration.
 
-The second group is usually encapsulated in its own state struct:
+The second group is encapsulated in its own state struct, whose type is a parameter of the solver:
 ```julia
-mutable struct Solver{matT, ...}
+mutable struct Solver{matT, ..., ST <: AbstractSolverState} <: AbstractLinearSolver
   A::matT
   # Other "static" fields
-  state::AbstractSolverState{<:Solver}
+  state::ST
 end
 
 mutable struct SolverState{T, tempT} <: AbstractSolverState{Solver}
@@ -83,7 +83,13 @@ mutable struct SolverState{T, tempT} <: AbstractSolverState{Solver}
   iteration::Int64
 end
 ```
-States are subtypes of the parametric `AbstractSolverState{S}` type. The state fields of solvers can be exchanged with different state belonging to the correct solver `S`. This means that the states can be used to realize custom variants of an existing solver:
+States are subtypes of the parametric `AbstractSolverState{S}` type. Each solver has a constructor that takes its
+state, `Solver(state, A; kwargs...)`, and the usual constructor `Solver(A; kwargs...)` creates the default state and
+calls it. The default state has vectors in the storage of the operator (see [`solverprototype`](@ref RegularizedLeastSquares.solverprototype)): a solver for a
+GPU operator iterates on the GPU. The state of a solver does not change its type afterwards: the data `b` given to
+`init!` or `solve!` must fit its vectors, and a solver is moved to another array type as a whole with `Adapt.adapt`.
+
+The constructor with a state can be used to realize custom variants of an existing solver, without type piracy:
 ```julia
 mutable struct VariantState{T, tempT} <: AbstractSolverState{Solver}
   x::tempT
@@ -92,9 +98,13 @@ mutable struct VariantState{T, tempT} <: AbstractSolverState{Solver}
   iteration::Int64
 end
 
-SolverVariant(A; kwargs...) = Solver(A, VariantState(kwargs...))
+SolverVariant(A; kwargs...) = Solver(VariantState(...), A; kwargs...)
 
-function iterate(solver::Solver, state::VarianteState)
+function init!(solver::Solver, state::VariantState, b::AbstractVector; kwargs...)
+  # Custom initialization
+end
+
+function iterate(solver::Solver, state::VariantState)
   # Custom iteration
 end
 ```

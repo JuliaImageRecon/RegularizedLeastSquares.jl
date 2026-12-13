@@ -15,6 +15,6 @@ adaptType = arrayType == Array ? JLArray : arrayType
   include("testProxMaps.jl")
   include("testSolvers.jl")
   include("testRegularization.jl")
-  include("testMultiThreading.jl")
   include("testCallbacks.jl")
+  include("testStates.jl")
 end

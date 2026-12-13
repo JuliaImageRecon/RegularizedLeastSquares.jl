@@ -1,6 +1,6 @@
 export optista, OptISTA
 
-mutable struct OptISTA{matA, matAHA, R, RN} <: AbstractProximalGradientSolver
+mutable struct OptISTA{matA, matAHA, R, RN, ST <: AbstractSolverState} <: AbstractProximalGradientSolver
   A::matA
   AHA::matAHA
   reg::R
@@ -8,7 +8,7 @@ mutable struct OptISTA{matA, matAHA, R, RN} <: AbstractProximalGradientSolver
   normalizeReg::AbstractRegularizationNormalization
   verbose::Bool
   iterations::Int64
-  state::AbstractSolverState{<:OptISTA}
+  state::ST
 end
 
 mutable struct OptISTAState{rT <: Real, vecT <: Union{AbstractVector{rT}, AbstractVector{Complex{rT}}}} <: AbstractSolverState{OptISTA}
@@ -31,6 +31,20 @@ mutable struct OptISTAState{rT <: Real, vecT <: Union{AbstractVector{rT}, Abstra
   rel_res_norm::rT
 end
 
+"""
+    OptISTAState(x; rho, theta = 1, relTol = eps(real(eltype(x))))
+
+creates the state of an `OptISTA` solver with vectors like `x` (its array type, eltype and length) and step size
+`rho`.
+"""
+function OptISTAState(x::AbstractVector{T}; rho::Real, theta::Real = 1, relTol::Real = eps(real(T))) where T
+  rT = real(T)
+  res = fill!(similar(x), rT(Inf)) # avoid spurious convergence in first iterations
+  # θn depends on the number of iterations and is set by init!
+  return OptISTAState(similar(x), similar(x), similar(x), similar(x), similar(x), res, rT(rho), rT(theta), rT(theta),
+    rT(theta), rT(0), rT(1), rT(1), 0, rT(relTol), one(rT), rT(Inf))
+end
+
 function Adapt.adapt_structure(to, solver::OptISTA)
   # adapt each projection term, not the vector itself, which would become an array of terms on the target
   proj = map(reg -> Adapt.adapt(to, reg), solver.proj)
@@ -44,8 +58,13 @@ Adapt.adapt_structure(to, state::OptISTAState) = OptISTAState(Adapt.adapt(to, st
 """
     OptISTA(A; AHA=A'*A, reg=L1Regularization(zero(real(eltype(AHA)))), normalizeReg=NoNormalization(), iterations=50, verbose = false, rho=0.95 / power_iterations(AHA), theta=1, relTol=eps(real(eltype(AHA))))
     OptISTA( ; AHA=,     reg=L1Regularization(zero(real(eltype(AHA)))), normalizeReg=NoNormalization(), iterations=50, verbose = false, rho=0.95 / power_iterations(AHA), theta=1, relTol=eps(real(eltype(AHA))))
+    OptISTA(state, A; AHA=A'*A, reg, normalizeReg, iterations, verbose)
 
 creates a `OptISTA` object for the forward operator `A` or normal operator `AHA`. OptISTA has a 2x better worst-case bound than FISTA, but actual performance varies by application. It stores 2 extra intermediate variables the size of the image compared to FISTA.
+The first two forms create the state, a [`OptISTAState`](@ref) with vectors in the storage of `AHA` (see
+[`solverprototype`](@ref)), and call the third, which takes a given state, e.g. of another type
+`<: AbstractSolverState{OptISTA}`. The type of the state is fixed: data `b` for `solve!` must fit its vectors; to move
+the solver to another array type, use `Adapt.adapt`.
 
 Reference:
 - Uijeong Jang, Shuvomoy Das Gupta, Ernest K. Ryu, "Computer-Assisted Design of Accelerated Composite Optimization Methods: OptISTA," arXiv:2305.15704, 2023, [https://arxiv.org/abs/2305.15704]
@@ -69,33 +88,19 @@ See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 OptISTA(; AHA, kwargs...) = OptISTA(nothing; AHA = AHA, kwargs...)
 
-function OptISTA(A
+function OptISTA(A; AHA = A'*A, verbose = false, rho = 0.95 / power_iterations(AHA; verbose), theta = 1,
+                 relTol = eps(real(eltype(AHA))), kwargs...)
+  state = OptISTAState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); rho, theta, relTol)
+  return OptISTA(state, A; AHA, verbose, kwargs...)
+end
+
+function OptISTA(state::AbstractSolverState{<:OptISTA}, A
                ; AHA = A'*A
                , reg = L1Regularization(zero(real(eltype(AHA))))
                , normalizeReg = NoNormalization()
                , iterations = 50
                , verbose = false
-               , rho = 0.95 / power_iterations(AHA; verbose)
-               , theta = 1
-               , relTol = eps(real(eltype(AHA)))
                )
-
-  T  = eltype(AHA)
-  rT = real(T)
-
-  x    = Vector{T}(undef,size(AHA,2))
-  x₀   = similar(x)
-  y    = similar(x)
-  z    = similar(x)
-  zᵒˡᵈ = similar(x)
-  res  = similar(x)
-  res[1] = Inf # avoid spurious convergence in first iterations
-
-  θn = 1
-  for _ = 1:(iterations-1)
-    θn = (1 + sqrt(1 + 4 * θn^2)) / 2
-  end
-  θn = (1 + sqrt(1 + 8 * θn^2)) / 2
 
   # Prepare regularization terms
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
@@ -108,23 +113,7 @@ function OptISTA(A
   other = identity.(other)
   reg = normalize(OptISTA, normalizeReg, reg, A, nothing)
 
-  state = OptISTAState(x, x₀, y, z, zᵒˡᵈ, res, rT(rho),rT(theta),rT(theta),rT(θn),rT(0),rT(1),rT(1),
-  0,rT(relTol), one(rT),rT(Inf))
-
   return OptISTA(A, AHA, reg[1], other, normalizeReg, verbose, iterations, state)
-end
-
-function init!(solver::OptISTA, state::OptISTAState{rT, vecT}, b::otherT; kwargs...) where {rT, vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  x₀ = similar(b, size(state.x₀)...)
-  y = similar(b, size(state.y)...)
-  z = similar(b, size(state.z)...)
-  zᵒˡᵈ = similar(b, size(state.zᵒˡᵈ)...)
-  res = similar(b, size(state.res)...)
-
-  state = OptISTAState(x, x₀, y, z, zᵒˡᵈ, res, state.ρ, state.θ, state.θᵒˡᵈ, state.θn, state.α, state.β, state.γ, state.iteration, state.relTol, state.norm_x₀, state.rel_res_norm)
-  solver.state = state
-  init!(solver, state, b; kwargs...)
 end
 
 """
@@ -135,7 +124,7 @@ end
 
 (re-) initializes the OptISTA iterator
 """
-function init!(solver::OptISTA, state::OptISTAState{rT, vecT}, b::vecT; x0 = 0, θ=1) where {rT, vecT <: AbstractVector}
+function init!(solver::OptISTA, state::OptISTAState{rT}, b::AbstractVector; x0 = 0, θ=1) where rT
   if solver.A === nothing
     state.x₀ .= b
   else

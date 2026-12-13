@@ -242,6 +242,18 @@ function nrmsd(I,Ireco)
 end
 
 """
+    solverprototype(op, T, n)
+
+Return a vector of eltype `T` and length `n` in the storage of the operator `op`, from which the default state of a
+solver is built: for dense arrays an array of the same kind (e.g. a GPU vector for a GPU matrix), else of
+`LinearOperators.storage_type(op)`.
+"""
+solverprototype(op, ::Type{T}, n::Integer) where T = similar(storagevector(op), T, n)
+storagevector(A::DenseArray) = similar(A, eltype(A), 0)
+storagevector(A::Union{Adjoint, Transpose}) = storagevector(parent(A))
+storagevector(op) = LinearOperators.storage_type(op)(undef, 0)
+
+"""
     power_iterations(AᴴA; rtol=1e-3, maxiter=30, verbose=false)
 
 Power iterations to determine the maximum eigenvalue of a normal operator or square matrix.

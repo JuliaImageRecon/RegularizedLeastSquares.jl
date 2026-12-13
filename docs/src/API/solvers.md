@@ -6,7 +6,6 @@ REPL one can access this documentation by entering the help mode with `?`
 ```@docs
 RegularizedLeastSquares.solve!(::AbstractLinearSolver, ::Any)
 RegularizedLeastSquares.init!(::AbstractLinearSolver, ::Any)
-RegularizedLeastSquares.init!(::AbstractLinearSolver, ::AbstractSolverState, ::AbstractMatrix)
 
 ```
 
@@ -48,6 +47,20 @@ RegularizedLeastSquares.POGM
 ## SplitBregman
 ```@docs
 RegularizedLeastSquares.SplitBregman
+```
+
+## Solver States
+```@docs
+RegularizedLeastSquares.solverprototype
+RegularizedLeastSquares.ADMMState
+RegularizedLeastSquares.CGNRState
+RegularizedLeastSquares.KaczmarzState
+RegularizedLeastSquares.GreedyKaczmarzState
+RegularizedLeastSquares.OSSARTState
+RegularizedLeastSquares.FISTAState
+RegularizedLeastSquares.OptISTAState
+RegularizedLeastSquares.POGMState
+RegularizedLeastSquares.SplitBregmanState
 ```
 
 ## Miscellaneous

@@ -2,7 +2,7 @@ export kaczmarz
 export Kaczmarz
 
 
-mutable struct Kaczmarz{matT,R,U,RN} <: AbstractRowActionSolver
+mutable struct Kaczmarz{matT,R,U,RN, ST <: AbstractSolverState} <: AbstractRowActionSolver
   A::matT
   L2::R
   reg::Vector{RN}
@@ -16,7 +16,7 @@ mutable struct Kaczmarz{matT,R,U,RN} <: AbstractRowActionSolver
   seed::Int64
   normalizeReg::AbstractRegularizationNormalization
   iterations::Int64
-  state::AbstractSolverState{<:Kaczmarz}
+  state::ST
 end
 
 mutable struct KaczmarzState{T, vecT <: AbstractArray{T}} <: AbstractSolverState{Kaczmarz}
@@ -53,6 +53,37 @@ mutable struct GreedyKaczmarzState{T, vecT <: AbstractArray{T}, matAHA <: Abstra
   r_probs::vecU
 end
 
+"""
+    KaczmarzState(x, M)
+
+creates the state of a `Kaczmarz` solver with vectors like `x` (its array type, eltype and length) for an operator with
+`M` rows.
+"""
+function KaczmarzState(x::AbstractVector{T}, M::Integer) where T
+  u = fill!(similar(x, M), zero(T))
+  return KaczmarzState(u, fill!(similar(x), zero(T)), similar(u), zero(T), zero(T), zero(T), 0, Int64[])
+end
+
+"""
+    GreedyKaczmarzState(x, A, λ; theta = nothing)
+
+creates the state of a greedy randomized `Kaczmarz` solver with vectors like `x` (its array type, eltype and length)
+for the operator `A` and the (normalized) L2 parameter `λ`.
+"""
+function GreedyKaczmarzState(x::AbstractVector{T}, A, λ::Real; theta::Union{Nothing, Float64} = nothing) where T
+  rT = real(T)
+  M = size(A, 1)
+  _, denom, _, norms = initgreedykaczmarz(A, λ)
+  B = (A * adjoint(A)) + (λ * I) # Potentially do this lazily/matrix free?
+  for k in 1:M
+    B[:, k] = (B[:, k]) * denom[k]
+  end
+  Fnorm = T(1.0 / ((norm(A, 2)^2) + λ))
+  u = fill!(similar(x, M), zero(T))
+  return GreedyKaczmarzState(u, fill!(similar(x), zero(T)), similar(u), zero(T), zero(T), zero(T), 0, Int64[], zeros(Int64, M),
+    theta, zero(rT), norms, M, Fnorm, similar(u), B, zeros(rT, M), zero(rT), zero(rT), zeros(rT, M))
+end
+
 function Adapt.adapt_structure(to, solver::Kaczmarz)
   # adapt each term, not the vector itself, which would become an array of terms on the target; as in the
   # constructor, an empty list keeps the eltype AbstractRegularization
@@ -71,8 +102,13 @@ Adapt.adapt_structure(to, state::GreedyKaczmarzState) = GreedyKaczmarzState(Adap
 
 """
     Kaczmarz(A; reg = L2Regularization(0), normalizeReg = NoNormalization(), randomized=false, subMatrixFraction=0.15, shuffleRows=false, seed=1234, iterations=10, greedy_randomized=false, theta=Nothing)
+    Kaczmarz(state, A; reg, normalizeReg, randomized, subMatrixFraction, shuffleRows, seed, iterations)
 
-Creates a Kaczmarz object for the forward operator `A`.
+Creates a Kaczmarz object for the forward operator `A`. The first form creates the state, a [`KaczmarzState`](@ref) or
+with `greedy_randomized = true` a [`GreedyKaczmarzState`](@ref), with vectors in the storage of `A` (see
+[`solverprototype`](@ref)), and calls the second, which takes a given state, e.g. of another type
+`<: AbstractSolverState{Kaczmarz}`. The type of the state is fixed: data `b` for `solve!` must fit its vectors; to move
+the solver to another array type, use `Adapt.adapt`.
 
 # Required Arguments
   * `A`                                                 - forward operator
@@ -98,13 +134,39 @@ Greedy Kaczmarz (`greedy_randomized=true`) only runs on the CPU: its state can b
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
-function Kaczmarz(A
-  ; reg=L2Regularization(zero(real(eltype(A)))), normalizeReg::AbstractRegularizationNormalization=NoNormalization(), randomized::Bool=false, subMatrixFraction::Real=0.15, shuffleRows::Bool=false, seed::Int=1234, iterations::Int=10, greedy_randomized::Bool=false, theta::Union{Nothing,Float64}=nothing
+function Kaczmarz(A; reg = L2Regularization(zero(real(eltype(A)))), normalizeReg::AbstractRegularizationNormalization = NoNormalization(),
+                  greedy_randomized::Bool = false, theta::Union{Nothing,Float64} = nothing, kwargs...)
+  x = solverprototype(A, eltype(A), size(A, 2))
+  if greedy_randomized
+    L2, _ = kaczmarzregularization(reg, normalizeReg, A)
+    state = GreedyKaczmarzState(x, A, λ(L2); theta)
+  else
+    state = KaczmarzState(x, size(A, 1))
+  end
+  return Kaczmarz(state, A; reg, normalizeReg, kwargs...)
+end
+
+function Kaczmarz(state::AbstractSolverState{<:Kaczmarz}, A
+  ; reg=L2Regularization(zero(real(eltype(A)))), normalizeReg::AbstractRegularizationNormalization=NoNormalization(), randomized::Bool=false, subMatrixFraction::Real=0.15, shuffleRows::Bool=false, seed::Int=1234, iterations::Int=10
 )
-
   T = real(eltype(A))
+  L2, other = kaczmarzregularization(reg, normalizeReg, A)
 
-  # Prepare regularization terms
+  M = size(A, 1)
+  # setup denom and rowindex
+  A, denom, rowindex = initkaczmarz(A, λ(L2))
+  subMatrixSize = round(Int, subMatrixFraction * M)
+  rowIndexCycle = collect(1:length(rowindex))
+  probabilities = randomized ? T.(rowProbabilities(A, rowindex)) : eltype(denom)[]
+
+  return Kaczmarz(A, L2, other, denom, rowindex, rowIndexCycle,
+                  randomized, subMatrixSize, probabilities, shuffleRows,
+                  Int64(seed), normalizeReg, iterations, state)
+end
+
+# the L2 term and the other terms (projections and at most one further term) of the regularization of Kaczmarz
+function kaczmarzregularization(reg, normalizeReg, A)
+  T = real(eltype(A))
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
   reg = normalize(Kaczmarz, normalizeReg, reg, A, nothing)
   idx = findsink(L2Regularization, reg)
@@ -127,69 +189,7 @@ function Kaczmarz(A
   elseif length(reg) > 1
     error("Kaczmarz does not allow for more than one additional regularization term, found $(length(reg))")
   end
-  other = identity.(other)
-
-  M, N = size(A)
-  B = typeof(A)
-  norms = zeros(eltype(T), M)
-  # setup denom and rowindex
-  if greedy_randomized
-    B = (A * adjoint(A)) + (λ(L2) * I) # Potentially do this lazily/matrix free?
-    A, denom, rowindex, norms = initgreedykaczmarz(A, λ(L2))
-    for x in 1:M
-      B[:, x] = (B[:, x]) * denom[x]
-    end
-  else
-    A, denom, rowindex = initkaczmarz(A, λ(L2))
-  end
-  
-  subMatrixSize = round(Int, subMatrixFraction * M)
-  rowIndexCycle = collect(1:length(rowindex))
-  probabilities = eltype(denom)[]
-  usedIndices = rowIndexCycle
-  if randomized
-    probabilities = T.(rowProbabilities(A, rowindex))
-    usedIndices = zeros(Int64, subMatrixSize)
-  end
-
-
-  u = zeros(eltype(A), M)
-  x = zeros(eltype(A), N)
-  vl = zeros(eltype(A), M)
-  εw = zero(eltype(A))
-  τl = zero(eltype(A))
-  αl = zero(eltype(A))
-
-  if !greedy_randomized
-    state = KaczmarzState(u, x, vl, εw, τl, αl, 0, usedIndices)
-  else
-    e_k = zero(eltype(denom))
-    norm_size = M
-    U_k = zeros(Int64, norm_size)
-    Fnorm = eltype(A)(1.0 / ((norm(A, 2)^2) + λ(L2)))
-    r_probs = zeros(eltype(T), norm_size) # Inhalt auf 0 setzen statt allokieren solver.r_probs .= zero(eltype(solver.r_probs))
-    r = zeros(eltype(A), norm_size)
-    i_k = 0
-    diff_vec_sq = zeros(eltype(T), M)
-    diff_numb = zero(eltype(T))
-    diff_denom = zero(eltype(T))  
-    state = GreedyKaczmarzState(u, x, vl, εw, τl, αl, 0, zeros(Int64, subMatrixSize), U_k, theta, e_k, norms, norm_size, Fnorm, r, B, diff_vec_sq, diff_numb, diff_denom, r_probs)
-  end
-
-  return Kaczmarz(A, L2, other, denom, rowindex, rowIndexCycle,
-                  randomized, subMatrixSize, probabilities, shuffleRows,
-                  Int64(seed), normalizeReg, iterations, state)
-end
-
-
-function init!(solver::Kaczmarz, state::KaczmarzState{T, vecT}, b::otherT; kwargs...) where {T, vecT, otherT <: AbstractVector}
-  u = similar(b, size(state.u)...)
-  x = similar(b, size(state.x)...)
-  vl = similar(b, size(state.vl)...)
-
-  state = KaczmarzState(u, x, vl, state.εw, state.τl, state.αl, state.iteration, state.usedIndices)
-  solver.state = state
-  init!(solver, state, b; kwargs...)
+  return L2, identity.(other)
 end
 
 
@@ -198,7 +198,7 @@ end
 
 (re-) initializes the Kacmarz iterator
 """
-function init!(solver::Kaczmarz, state::KaczmarzState{T, vecT}, b::vecT; x0 = 0) where {T, vecT <: AbstractVector}
+function init!(solver::Kaczmarz, state::KaczmarzState{T}, b::AbstractVector; x0 = 0) where T
   λ_prev = λ(solver.L2)
   solver.L2 = normalize(solver, solver.normalizeReg, solver.L2, solver.A, b)
   solver.reg = normalize(solver, solver.normalizeReg, solver.reg, solver.A, b)
@@ -219,9 +219,9 @@ function init!(solver::Kaczmarz, state::KaczmarzState{T, vecT}, b::vecT; x0 = 0)
     Random.seed!(solver.seed)
   end
   if solver.randomized
-    state.usedIndices .= 0
-  elseif solver.shuffleRows
-    shuffle!(solver.rowIndexCycle)
+    resize!(state.usedIndices, solver.subMatrixSize) .= 0
+  else
+    solver.shuffleRows && shuffle!(solver.rowIndexCycle)
     state.usedIndices = solver.rowIndexCycle
   end
 
@@ -238,7 +238,7 @@ function init!(solver::Kaczmarz, state::KaczmarzState{T, vecT}, b::vecT; x0 = 0)
   state.iteration = 0
 end
 
-function init!(solver::Kaczmarz, state::GreedyKaczmarzState{T, vecT}, b::vecT; x0 = 0) where {T, vecT <: AbstractVector}
+function init!(solver::Kaczmarz, state::GreedyKaczmarzState{T}, b::AbstractVector; x0 = 0) where T
   λ_prev = λ(solver.L2)
   solver.L2 = normalize(solver, solver.normalizeReg, solver.L2, solver.A, b)
   solver.reg = normalize(solver, solver.normalizeReg, solver.reg, solver.A, b)
@@ -255,7 +255,7 @@ function init!(solver::Kaczmarz, state::GreedyKaczmarzState{T, vecT}, b::vecT; x
   # start vector
   state.x .= x0
   state.vl .= 0
-  state.usedIndices .= 0
+  resize!(state.usedIndices, solver.subMatrixSize) .= 0
 
   state.u .= b
   if λ_ isa AbstractVector
@@ -265,14 +265,10 @@ function init!(solver::Kaczmarz, state::GreedyKaczmarzState{T, vecT}, b::vecT; x
   end
   state.iteration = 0
 
-  if x0 == 0
-    state.r = copy(b)
-  else
+  state.r .= b
+  if x0 != 0
     # If x0 is not set to zero Vector
-    state.r = copy(b)
-    Ax = A * state.x
-    Ax_reg = Ax .- state.εw
-    state.r = state.r - Ax_reg
+    state.r .-= solver.A * state.x .- state.εw
   end
 
 end

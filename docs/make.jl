@@ -33,7 +33,6 @@ makedocs(
         "How to" => Any[
             "Weighting" => "generated/howto/weighting.md",
             "Normal Operator" => "generated/howto/normal_operator.md",
-            "Multi-Threading" => "generated/howto/multi_threading.md",
             "GPU Acceleration" => "generated/howto/gpu_acceleration.md",
             "Efficient Kaczmarz" => "generated/howto/efficient_kaczmarz.md",
             "Callbacks" => "generated/howto/callbacks.md",

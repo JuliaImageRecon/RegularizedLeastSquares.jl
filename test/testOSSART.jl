@@ -109,3 +109,21 @@ end
 @testset "OSSART: $arrayType" begin
   testOSSART(; arrayType)
 end
+
+# A partly iterated OSSART with blocks, a constraint and a further term, moved with Adapt.adapt, finishes with the
+# same result as the CPU solver it was moved from
+@testset "OSSART resumed after Adapt.adapt" begin
+  Random.seed!(2)
+  A = rand(Float32, 30, 10)
+  b = A * rand(Float32, 10)
+  S = OSSART(A; blocks = RowBlockOp(A, 3), reg = [PositiveRegularization(), L2Regularization(0.01f0)], iterations = 6)
+  init!(S, b)
+  for _ in 1:2 iterate(S) end
+  S_adapted = Adapt.adapt(adaptType, S)
+  @test S_adapted.state.x isa adaptType && S_adapted.state.r isa adaptType
+  @test S_adapted.state.iteration == S.state.iteration
+  @test all(op -> op isa adaptType, S_adapted.blocks.ops)
+  for _ in S_adapted end
+  for _ in S end
+  @test Array(solversolution(S_adapted)) ≈ solversolution(S) rtol = 1e-4
+end

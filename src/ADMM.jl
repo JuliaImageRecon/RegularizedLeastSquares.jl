@@ -1,6 +1,6 @@
 export ADMM
 
-mutable struct ADMM{matT,opT,R,ropT,P,preconT, rvecT} <: AbstractPrimalDualSolver
+mutable struct ADMM{matT,opT,R,ropT,P,preconT, rvecT, ST <: AbstractSolverState} <: AbstractPrimalDualSolver
   A::matT
   reg::Vector{R}
   regTrafo::Vector{ropT}
@@ -13,7 +13,7 @@ mutable struct ADMM{matT,opT,R,ropT,P,preconT, rvecT} <: AbstractPrimalDualSolve
   verbose::Bool
   iterations::Int64
   iterationsCG::Int64
-  state::AbstractSolverState{<:ADMM}
+  state::ST
 end
 
 mutable struct ADMMState{rT <: Real, rvecT <: AbstractVector{rT}, vecT <: Union{AbstractVector{rT}, AbstractVector{Complex{rT}}}, op} <: AbstractSolverState{ADMM}
@@ -46,10 +46,36 @@ mutable struct ADMMState{rT <: Real, rvecT <: AbstractVector{rT}, vecT <: Union{
 end
 
 """
+    ADMMState(x; AHA, regTrafo, rho = 1e-1, absTol = eps(real(eltype(x))), relTol = eps(real(eltype(x))), tolInner = 1e-5)
+
+creates the state of an `ADMM` solver with vectors like `x` (its array type, eltype and length) for the normal
+operator `AHA`, the transforms `regTrafo` of the regularization terms (a vector, one per term that is no projection) and
+their penalty parameters `rho` (a number or one per term).
+"""
+function ADMMState(x::AbstractVector{T}; AHA, regTrafo::AbstractVector, rho = 1e-1, absTol::Real = eps(real(T)),
+                   relTol::Real = eps(real(T)), tolInner::Real = 1e-5) where T
+  rT = real(T)
+  ρ = rho isa Number ? [rT(rho) for _ ∈ eachindex(regTrafo)] : rT.(rho)
+  length(ρ) == length(regTrafo) || throw(ArgumentError("$(length(ρ)) values of rho for $(length(regTrafo)) transforms"))
+  z = [similar(x, size(regTrafo[i], 1)) for i ∈ eachindex(regTrafo)]
+  # the state variables for CG are stored here to prevent CG from allocating new fields at each call
+  cgStateVars = CGStateVariables(zero(x), similar(x), similar(x))
+  # convergence parameters
+  rᵏ = Array{rT}(undef, length(regTrafo))
+  return ADMMState(compositeNormal(AHA, regTrafo, ρ), similar(x), similar(x), similar(x), similar(x), z, similar.(z),
+    similar.(z), similar.(z), ρ, 0, cgStateVars, rᵏ, similar(rᵏ), similar(rᵏ), similar(rᵏ), rT(0), similar(rᵏ), rT(absTol),
+    rT(relTol), rT(tolInner))
+end
+
+"""
     ADMM(A; AHA = A'*A, precon = Identity(), reg = L1Regularization(zero(real(eltype(AHA)))), regTrafo = opEye(eltype(AHA), size(AHA,1)), normalizeReg = NoNormalization(), rho = 1e-1, vary_rho = :none, iterations = 10, iterationsCG = 10, absTol = eps(real(eltype(AHA))), relTol = eps(real(eltype(AHA))), tolInner = 1e-5, verbose = false)
     ADMM( ; AHA = ,     precon = Identity(), reg = L1Regularization(zero(real(eltype(AHA)))), regTrafo = opEye(eltype(AHA), size(AHA,1)), normalizeReg = NoNormalization(), rho = 1e-1, vary_rho = :none, iterations = 10, iterationsCG = 10, absTol = eps(real(eltype(AHA))), relTol = eps(real(eltype(AHA))), tolInner = 1e-5, verbose = false)
+    ADMM(state, A; AHA = A'*A, precon, reg, regTrafo, normalizeReg, vary_rho, iterations, iterationsCG, verbose)
 
-Creates an `ADMM` object for the forward operator `A` or normal operator `AHA`.
+Creates an `ADMM` object for the forward operator `A` or normal operator `AHA`. The first two forms create the state, a [`ADMMState`](@ref) with vectors in the storage of `AHA` (see
+[`solverprototype`](@ref)), sized for `regTrafo` and with the penalty parameters `rho`, and call the third, which
+takes a given state, e.g. of another type `<: AbstractSolverState{ADMM}`. The type of the state is fixed: data `b`
+for `solve!` must fit its vectors; to move the solver to another array type, use `Adapt.adapt`.
 
 # Required Arguments
   * `A`                                                 - forward operator
@@ -77,33 +103,34 @@ ADMM differs from ISTA-type algorithms in the sense that the proximal operation 
 
     Adapt.adapt(target, solver::ADMM)
 
-adapts the operators, regularization terms, `regTrafo` and the single-column state of the solver to `target` (e.g. `CuArray`).
+adapts the operators, regularization terms, `regTrafo` and the state of the solver to `target` (e.g. `CuArray`).
 An already iterated solver continues from its iteration and its current `rho`. The per-term convergence values stay on the host.
 Each operator and `regTrafo` must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves it unchanged, and arrays already on `target`
-may be shared with the original solver. The default `opEye` `regTrafo` is left as is, and a solver initialized with a matrix (multi-column state) cannot be adapted.
+may be shared with the original solver. The default `opEye` `regTrafo` is left as is.
 
 See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 ADMM(; AHA, kwargs...) = ADMM(nothing; kwargs..., AHA = AHA)
 
-function ADMM(A
+function ADMM(A; AHA = A'*A, regTrafo = opEye(eltype(AHA), size(AHA,1), S = LinearOperators.storage_type(AHA)),
+              rho = 1e-1, absTol::Real = eps(real(eltype(AHA))), relTol::Real = eps(real(eltype(AHA))),
+              tolInner::Real = 1e-5, kwargs...)
+  regTrafo = copy(isa(regTrafo, AbstractVector) ? regTrafo : [regTrafo])
+  state = ADMMState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); AHA, regTrafo, rho, absTol, relTol, tolInner)
+  return ADMM(state, A; AHA, regTrafo, kwargs...)
+end
+
+function ADMM(state::AbstractSolverState{<:ADMM}, A
             ; AHA = A'*A
             , precon = Identity()
             , reg = L1Regularization(zero(real(eltype(AHA))))
             , regTrafo = opEye(eltype(AHA), size(AHA,1), S = LinearOperators.storage_type(AHA))
             , normalizeReg::AbstractRegularizationNormalization = NoNormalization()
-            , rho = 1e-1
             , vary_rho::Symbol = :none
             , iterations::Int = 10
             , iterationsCG::Int = 10
-            , absTol::Real = eps(real(eltype(AHA)))
-            , relTol::Real = eps(real(eltype(AHA)))
-            , tolInner::Real = 1e-5
             , verbose = false
             )
-
-  T  = eltype(AHA)
-  rT = real(T)
 
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
   regTrafo = copy(isa(regTrafo, AbstractVector) ? regTrafo : [regTrafo])
@@ -116,42 +143,11 @@ function ADMM(A
 
   @assert length(reg) == length(regTrafo) "reg and regTrafo must have the same length"
 
-  if typeof(rho) <: Number
-    rho = [rT.(rho) for _ ∈ eachindex(reg)]
-  else
-    rho = rT.(rho)
-  end
-
-  x    = Vector{T}(undef, size(AHA,2))
-  xᵒˡᵈ = similar(x)
-  β    = similar(x)
-  β_y  = similar(x)
-
-  # fields for primal & dual variables
-  z    = [similar(x, size(regTrafo[i],1)) for i ∈ eachindex(reg)]
-  zᵒˡᵈ = [similar(z[i])                   for i ∈ eachindex(reg)]
-  u    = [similar(z[i])                   for i ∈ eachindex(reg)]
-  uᵒˡᵈ = [similar(u[i])                   for i ∈ eachindex(reg)]
-
-  # statevariables for CG
-  # we store them here to prevent CG from allocating new fields at each call
-  cgStateVars = CGStateVariables(zero(x),similar(x),similar(x))
-
-  # convergence parameters
-  rᵏ   = Array{rT}(undef, length(reg))
-  sᵏ   = similar(rᵏ)
-  ɛᵖʳⁱ = similar(rᵏ)
-  ɛᵈᵘᵃ = similar(rᵏ)
-  Δ    = similar(rᵏ)
-
   # normalization parameters
   reg = normalize(ADMM, normalizeReg, reg, A, nothing)
 
-  compositeAHA = compositeNormal(AHA, regTrafo, rho)
-
-  state = ADMMState(compositeAHA, β, β_y, x, xᵒˡᵈ, z, zᵒˡᵈ, u, uᵒˡᵈ, rho, 0, cgStateVars, rᵏ, sᵏ, ɛᵖʳⁱ, ɛᵈᵘᵃ, rT(0), Δ, rT(absTol), rT(relTol), rT(tolInner))
-
-  return ADMM(A, reg, regTrafo, proj, AHA, copy(rho), precon, normalizeReg, vary_rho, verbose, iterations, iterationsCG, state)
+  # the penalty parameters the state starts with; it varies its own copy
+  return ADMM(A, reg, regTrafo, proj, AHA, copy(state.ρ), precon, normalizeReg, vary_rho, verbose, iterations, iterationsCG, state)
 end
 
 function compositeNormal(AHA, regTrafo, rho)
@@ -194,32 +190,12 @@ function Adapt.adapt_structure(to, solver::ADMM)
     solver.vary_ρ, solver.verbose, solver.iterations, solver.iterationsCG, state)
 end
 
-function init!(solver::ADMM, state::ADMMState{rT, rvecT, vecT}, b::otherT; kwargs...) where {rT, rvecT, vecT, otherT <: AbstractVector}
-  x    = similar(b, size(state.x)...)
-  xᵒˡᵈ = similar(b, size(state.xᵒˡᵈ)...)
-  β    = similar(b, size(state.β)...)
-  β_y  = similar(b, size(state.β_y)...)
-
-  z    = [similar(b, size(state.z[i])...)     for i ∈ eachindex(solver.reg)]
-  zᵒˡᵈ = [similar(b, size(state.zᵒˡᵈ[i])...)  for i ∈ eachindex(solver.reg)]
-  u    = [similar(b, size(state.u[i])...)     for i ∈ eachindex(solver.reg)]
-  uᵒˡᵈ = [similar(b, size(state.uᵒˡᵈ[i])...)  for i ∈ eachindex(solver.reg)]
-
-  cgStateVars = CGStateVariables(zero(x),similar(x),similar(x))
-
-  state = ADMMState(state.compositeAHA, β, β_y, x, xᵒˡᵈ, z, zᵒˡᵈ, u, uᵒˡᵈ, state.ρ, state.iteration, cgStateVars,
-      state.rᵏ, state.sᵏ, state.ɛᵖʳⁱ, state.ɛᵈᵘᵃ, state.σᵃᵇˢ, state.Δ, state.absTol, state.relTol, state.tolInner)
-
-  solver.state = state
-  init!(solver, state, b; kwargs...)
-end
-
 """
   init!(solver::ADMM, b; x0 = 0)
 
 (re-) initializes the ADMM iterator
 """
-function init!(solver::ADMM, state::ADMMState{rT, rvecT, vecT}, b::vecT; x0 = 0) where {rT, rvecT, vecT <: AbstractVector}
+function init!(solver::ADMM, state::ADMMState, b::AbstractVector; x0 = 0)
   state.x .= x0
 
   # right hand side for the x-update

@@ -1,6 +1,6 @@
 export SplitBregman
 
-mutable struct SplitBregman{matT,opT,R,ropT,P,preconT} <: AbstractPrimalDualSolver
+mutable struct SplitBregman{matT,opT,R,ropT,P,preconT, ST <: AbstractSolverState} <: AbstractPrimalDualSolver
   # operators and regularization
   A::matT
   reg::Vector{R}
@@ -15,7 +15,7 @@ mutable struct SplitBregman{matT,opT,R,ropT,P,preconT} <: AbstractPrimalDualSolv
   iterations::Int64
   iterationsInner::Int64
   iterationsCG::Int64
-  state::AbstractSolverState{<:SplitBregman}
+  state::ST
 end
 
 mutable struct SplitBregmanState{rT <: Real, rvecT <: AbstractVector{rT}, vecT <: Union{AbstractVector{rT}, AbstractVector{Complex{rT}}}} <: AbstractSolverState{SplitBregman}
@@ -46,10 +46,35 @@ mutable struct SplitBregmanState{rT <: Real, rvecT <: AbstractVector{rT}, vecT <
 end
 
 """
+    SplitBregmanState(x; regTrafo, rho = 1e-1, absTol = eps(real(eltype(x))), relTol = eps(real(eltype(x))), tolInner = 1e-5)
+
+creates the state of a `SplitBregman` solver with vectors like `x` (its array type, eltype and length) for the
+transforms `regTrafo` of the regularization terms (a vector, one per term that is no projection) and their penalty
+parameters `rho` (a number or one per term).
+"""
+function SplitBregmanState(x::AbstractVector{T}; regTrafo::AbstractVector, rho = 1e-1, absTol::Real = eps(real(T)),
+                           relTol::Real = eps(real(T)), tolInner::Real = 1e-5) where T
+  rT = real(T)
+  ρ = rho isa Number ? [rT(rho) for _ ∈ eachindex(regTrafo)] : rT.(rho)
+  length(ρ) == length(regTrafo) || throw(ArgumentError("$(length(ρ)) values of rho for $(length(regTrafo)) transforms"))
+  z = [similar(x, size(regTrafo[i], 1)) for i ∈ eachindex(regTrafo)]
+  # the state variables for CG are stored here to prevent CG from allocating new fields at each call
+  cgStateVars = CGStateVariables(zero(x), similar(x), similar(x))
+  # convergence parameters
+  rᵏ = Array{rT}(undef, length(regTrafo))
+  return SplitBregmanState(similar(x), similar(x), similar(x), similar(x), z, similar.(z), similar.(z), ρ, 1, 1,
+    cgStateVars, rᵏ, similar(rᵏ), similar(rᵏ), similar(rᵏ), rT(0), rT(absTol), rT(relTol), rT(tolInner))
+end
+
+"""
     SplitBregman(A; AHA = A'*A, precon = Identity(), reg = L1Regularization(zero(real(eltype(AHA)))), regTrafo = opEye(eltype(AHA), size(AHA,1)), normalizeReg = NoNormalization(), rho = 1e-1, iterations = 10, iterationsInner = 10, iterationsCG = 10, absTol = eps(real(eltype(AHA))), relTol = eps(real(eltype(AHA))), tolInner = 1e-5, verbose = false)
     SplitBregman( ; AHA = ,     precon = Identity(), reg = L1Regularization(zero(real(eltype(AHA)))), regTrafo = opEye(eltype(AHA), size(AHA,1)), normalizeReg = NoNormalization(), rho = 1e-1, iterations = 10, iterationsInner = 10, iterationsCG = 10, absTol = eps(real(eltype(AHA))), relTol = eps(real(eltype(AHA))), tolInner = 1e-5, verbose = false)
+    SplitBregman(state, A; AHA = A'*A, precon, reg, regTrafo, normalizeReg, iterations, iterationsInner, iterationsCG, verbose)
 
-Creates a `SplitBregman` object for the forward operator `A` or normal operator `AHA`.
+Creates a `SplitBregman` object for the forward operator `A` or normal operator `AHA`. The first two forms create the state, a [`SplitBregmanState`](@ref) with vectors in the storage of `AHA` (see
+[`solverprototype`](@ref)), sized for `regTrafo` and with the penalty parameters `rho`, and call the third, which
+takes a given state, e.g. of another type `<: AbstractSolverState{SplitBregman}`. The type of the state is fixed: data `b`
+for `solve!` must fit its vectors; to move the solver to another array type, use `Adapt.adapt`.
 
 # Required Arguments
   * `A`                                                 - forward operator
@@ -79,8 +104,8 @@ Like ADMM, SplitBregman differs from ISTA-type algorithms in the sense that the 
 
     Adapt.adapt(target, solver::SplitBregman)
 
-adapts the operators, regularization terms, `regTrafo`, the preconditioner and the state of the solver to `target` (e.g. `CuArray`),
-including the per-column states of a solver initialized with a matrix. An already iterated solver continues from its outer and inner
+adapts the operators, regularization terms, `regTrafo`, the preconditioner and the state of the solver to `target` (e.g. `CuArray`).
+An already iterated solver continues from its outer and inner
 iteration with its `rho`. The per-term convergence values stay on the host. Each operator and `regTrafo` must support Adapt.jl, otherwise
 `Adapt.adapt` throws or leaves it unchanged, and arrays already on `target` may be shared with the original solver. The default `opEye`
 `regTrafo` is left as is.
@@ -89,24 +114,25 @@ See also [`createLinearSolver`](@ref), [`solve!`](@ref).
 """
 SplitBregman(; AHA, kwargs...) = SplitBregman(nothing; kwargs..., AHA = AHA)
 
-function SplitBregman(A
+function SplitBregman(A; AHA = A'*A, regTrafo = opEye(eltype(AHA), size(AHA,1), S = LinearOperators.storage_type(AHA)),
+                      rho = 1e-1, absTol::Real = eps(real(eltype(AHA))), relTol::Real = eps(real(eltype(AHA))),
+                      tolInner::Real = 1e-5, kwargs...)
+  regTrafo = copy(isa(regTrafo, AbstractVector) ? regTrafo : [regTrafo])
+  state = SplitBregmanState(solverprototype(AHA, eltype(AHA), size(AHA, 2)); regTrafo, rho, absTol, relTol, tolInner)
+  return SplitBregman(state, A; AHA, regTrafo, kwargs...)
+end
+
+function SplitBregman(state::AbstractSolverState{<:SplitBregman}, A
                     ; AHA = A'*A
                     , precon = Identity()
                     , reg = L1Regularization(zero(real(eltype(AHA))))
                     , regTrafo = opEye(eltype(AHA), size(AHA,1), S = LinearOperators.storage_type(AHA))
                     , normalizeReg::AbstractRegularizationNormalization = NoNormalization()
-                    , rho = 1e-1
                     , iterations::Int = 10
                     , iterationsInner::Int = 10
                     , iterationsCG::Int = 10
-                    , absTol::Real = eps(real(eltype(AHA)))
-                    , relTol::Real = eps(real(eltype(AHA)))
-                    , tolInner::Real = 1e-5
                     , verbose = false
                     )
-
-  T  = eltype(AHA)
-  rT = real(T)
 
   reg = copy(isa(reg, AbstractVector) ? reg : [reg])
   regTrafo = copy(isa(regTrafo, AbstractVector) ? regTrafo : [regTrafo])
@@ -119,37 +145,8 @@ function SplitBregman(A
 
   @assert length(reg) == length(regTrafo) "reg and regTrafo must have the same length"
 
-  if typeof(rho) <: Number
-    rho = [rT.(rho) for _ ∈ eachindex(reg)]
-  else
-    rho = rT.(rho)
-  end
-
-  x   = Vector{T}(undef, size(AHA,2))
-  y   = similar(x)
-  β   = similar(x)
-  β_y = similar(x)
-
-  # fields for primal & dual variables
-  z    = [similar(x, size(regTrafo[i],1)) for i ∈ eachindex(reg)]
-  zᵒˡᵈ = [similar(z[i])                   for i ∈ eachindex(reg)]
-  u    = [similar(z[i])                   for i ∈ eachindex(reg)]
-
-  # statevariables for CG
-  # we store them here to prevent CG from allocating new fields at each call
-  cgStateVars = CGStateVariables(zero(x),similar(x),similar(x))
-
-  # convergence parameters
-  rᵏ   = Array{rT}(undef, length(reg))
-  sᵏ   = similar(rᵏ)
-  ɛᵖʳⁱ = similar(rᵏ)
-  ɛᵈᵘᵃ = similar(rᵏ)
-
-
   # normalization parameters
   reg = normalize(SplitBregman, normalizeReg, reg, A, nothing)
-
-  state = SplitBregmanState(y, β, β_y, x, z, zᵒˡᵈ, u, rho, 1, 1, cgStateVars,rᵏ,sᵏ,ɛᵖʳⁱ,ɛᵈᵘᵃ,rT(0),rT(absTol),rT(relTol),rT(tolInner))
 
   return SplitBregman(A,reg,regTrafo,proj,AHA,precon,normalizeReg,verbose,iterations,iterationsInner,iterationsCG,state)
 end
@@ -172,31 +169,12 @@ function Adapt.adapt_structure(to, state::SplitBregmanState)
     state.σᵃᵇˢ, state.absTol, state.relTol, state.tolInner)
 end
 
-function init!(solver::SplitBregman, state::SplitBregmanState{rT, rvecT, vecT}, b::otherT; kwargs...) where {rT, rvecT, vecT, otherT <: AbstractVector}
-  y    = similar(b, size(state.y)...)
-  x    = similar(b, size(state.x)...)
-  β    = similar(b, size(state.β)...)
-  β_y  = similar(b, size(state.β_y)...)
-
-  z    = [similar(b, size(state.z[i])...)     for i ∈ eachindex(solver.reg)]
-  zᵒˡᵈ = [similar(b, size(state.zᵒˡᵈ[i])...)  for i ∈ eachindex(solver.reg)]
-  u    = [similar(b, size(state.u[i])...)     for i ∈ eachindex(solver.reg)]
-
-  cgStateVars = CGStateVariables(zero(x),similar(x),similar(x))
-
-  state = SplitBregmanState(y, β, β_y, x, z, zᵒˡᵈ, u, state.ρ, state.iteration, state.iter_cnt, cgStateVars,
-      state.rᵏ, state.sᵏ, state.ɛᵖʳⁱ, state.ɛᵈᵘᵃ, state.σᵃᵇˢ, state.absTol, state.relTol, state.tolInner)
-  
-  solver.state = state
-  init!(solver, state, b; kwargs...)
-end
-
 """
   init!(solver::SplitBregman, b; x0 = 0)
 
 (re-) initializes the SplitBregman iterator
 """
-function init!(solver::SplitBregman, state::SplitBregmanState{rT, rvecT, vecT}, b::vecT; x0 = 0) where {rT, rvecT, vecT <: AbstractVector}
+function init!(solver::SplitBregman, state::SplitBregmanState, b::AbstractVector; x0 = 0)
   state.x .= x0
 
   # right hand side for the x-update

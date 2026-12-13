@@ -1,12 +1,12 @@
 export PseudoInverse, DirectSolver
 ### Direct Solver ###
 
-mutable struct DirectSolver{matT, R, PR}  <: AbstractDirectSolver
+mutable struct DirectSolver{matT, R, PR, ST <: AbstractSolverState}  <: AbstractDirectSolver
   A::matT
   l2::R
   normalizeReg::AbstractRegularizationNormalization
   proj::Vector{PR}
-  state::AbstractSolverState{<:AbstractDirectSolver}
+  state::ST
 end
 
 mutable struct DirectSolverState{vecT} <: AbstractSolverState{DirectSolver}
@@ -17,14 +17,24 @@ mutable struct DirectSolverState{vecT} <: AbstractSolverState{DirectSolver}
 end
 DirectSolverState(x::vecT, b::vecT) where vecT = DirectSolverState(x, b, false)
 
+# the default state of a direct solver for the operator A: vectors in the storage of A
+function directsolverstate(A)
+  T = eltype(A)
+  return DirectSolverState(solverprototype(A, T, size(A, 2)), fill!(solverprototype(A, T, size(A, 1)), zero(T)))
+end
+
 Adapt.adapt_structure(to, state::DirectSolverState) = DirectSolverState(Adapt.adapt(to, state.x), Adapt.adapt(to, state.b), state.done)
 
 @inline done(solver::AbstractDirectSolver, state::DirectSolverState) = state.done
 
 """
     DirectSolver(A; reg, normalizeReg)
+    DirectSolver(state, A; reg, normalizeReg)
 
 creates a `DirectSolver` for `A` that solves the L2-regularized normal equations with an LU factorization at each solve.
+The first form creates the state, a `DirectSolverState` with vectors in the storage of `A` (see
+[`solverprototype`](@ref)), and calls the second, which takes a given state. The type of the state is fixed: data `b`
+for `solve!` must fit its vectors; to move the solver to another array type, use `Adapt.adapt`.
 
 # Moving a solver to another array backend
 
@@ -34,7 +44,10 @@ adapts `A`, the L2 term, the projections and the state of the solver to `target`
 is computed at each solve on the array type of `A`, so solving on `target` requires `lu` for that array type.
 `A` and the regularization terms must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves them unchanged, and arrays already on `target` may be shared with the original solver.
 """
-function DirectSolver(A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
+DirectSolver(A; kwargs...) = DirectSolver(directsolverstate(A), A; kwargs...)
+
+function DirectSolver(state::AbstractSolverState{<:AbstractDirectSolver}, A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
+  T = real(eltype(A))
   reg = normalize(DirectSolver, normalizeReg, reg, A, nothing)
   idx = findsink(L2Regularization, reg)
   if isnothing(idx)
@@ -54,11 +67,7 @@ function DirectSolver(A; reg::Vector{<:AbstractRegularization} = [L2Regularizati
   end
   other = identity.(other)
 
-  T = eltype(A)
-  x = Vector{T}(undef,size(A, 2))
-  b = zeros(T, size(A,1))
-
-  return DirectSolver(A, L2, normalizeReg, other, DirectSolverState(x, b))
+  return DirectSolver(A, L2, normalizeReg, other, state)
 end
 
 function Adapt.adapt_structure(to, solver::DirectSolver)
@@ -67,13 +76,7 @@ function Adapt.adapt_structure(to, solver::DirectSolver)
   return DirectSolver(Adapt.adapt(to, solver.A), Adapt.adapt(to, solver.l2), Adapt.adapt(to, solver.normalizeReg), proj, Adapt.adapt(to, solver.state))
 end
 
-function init!(solver::DirectSolver, state::DirectSolverState{vecT}, b::otherT; kwargs...) where {vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  bvecT = similar(b, size(state.b)...)
-  solver.state = DirectSolverState(x, bvecT)
-  init!(solver, solver.state, b; kwargs...)
-end
-function init!(solver::DirectSolver, state::DirectSolverState{vecT}, b::vecT; x0=0) where vecT <: AbstractVector
+function init!(solver::DirectSolver, state::DirectSolverState, b::AbstractVector; x0=0)
   solver.l2 = normalize(solver, solver.normalizeReg, solver.l2, solver.A, b)
   state.b .= b
   state.x .= x0
@@ -132,18 +135,22 @@ end
 
 ###  Pseudoinverse ###
 
-mutable struct PseudoInverse{R, PR}  <: AbstractDirectSolver
+mutable struct PseudoInverse{R, PR, ST <: AbstractSolverState}  <: AbstractDirectSolver
   svd::SVD
   l2::R
   normalizeReg::AbstractRegularizationNormalization
   proj::Vector{PR}
-  state::AbstractSolverState{<:AbstractDirectSolver}
+  state::ST
 end
 
 """
     PseudoInverse(A; reg, normalizeReg)
+    PseudoInverse(state, A; reg, normalizeReg)
 
 creates a `PseudoInverse` solver that computes the SVD of `A` once and solves the Tikhonov-regularized problem with its factors.
+The first form creates the state, a `DirectSolverState` with vectors in the storage of `A` (see
+[`solverprototype`](@ref)), and calls the second, which takes a given state. The type of the state is fixed: data `b`
+for `solve!` must fit its vectors; to move the solver to another array type, use `Adapt.adapt`.
 
 # Moving a solver to another array backend
 
@@ -153,7 +160,10 @@ adapts the stored SVD factors, the L2 term, the projections and the state of the
 The SVD is not recomputed. The regularization terms must support Adapt.jl, otherwise `Adapt.adapt` throws or leaves them
 unchanged, and arrays already on `target` may be shared with the original solver.
 """
-function PseudoInverse(A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
+PseudoInverse(A; kwargs...) = PseudoInverse(directsolverstate(A), A; kwargs...)
+
+function PseudoInverse(state::AbstractSolverState{<:AbstractDirectSolver}, A; reg::Vector{<:AbstractRegularization} = [L2Regularization(zero(real(eltype(A))))], normalizeReg::AbstractRegularizationNormalization = NoNormalization())
+  T = real(eltype(A))
   reg = normalize(PseudoInverse, normalizeReg, reg, A, nothing)
   idx = findsink(L2Regularization, reg)
   if isnothing(idx)
@@ -173,19 +183,10 @@ function PseudoInverse(A; reg::Vector{<:AbstractRegularization} = [L2Regularizat
   end
   other = identity.(other)
 
-  T = eltype(A)
-  x = Vector{T}(undef,size(A, 2))
-  b = zeros(T, size(A,1))
-
-  return PseudoInverse(A, x, b, L2, normalizeReg, other)
+  return PseudoInverse(pseudoinverse_svd(A), L2, normalizeReg, other, state)
 end
-function PseudoInverse(A::AbstractMatrix, x, b, l2, norm, proj)
-  return PseudoInverse(svd(A), l2, norm, proj, DirectSolverState(x, b))
-end
-
-function PseudoInverse(P::AbstractLinearOperator, x, b, l2, norm, proj)
-  return PseudoInverse(svd(Matrix(P)), l2, norm, proj, DirectSolverState(x, b))
-end
+pseudoinverse_svd(A::AbstractMatrix) = svd(A)
+pseudoinverse_svd(P::AbstractLinearOperator) = svd(Matrix(P))
 
 function Adapt.adapt_structure(to, solver::PseudoInverse)
   # move the stored factors as they are, without a new decomposition
@@ -195,13 +196,7 @@ function Adapt.adapt_structure(to, solver::PseudoInverse)
   return PseudoInverse(svd, Adapt.adapt(to, solver.l2), Adapt.adapt(to, solver.normalizeReg), proj, Adapt.adapt(to, solver.state))
 end
 
-function init!(solver::PseudoInverse, state::DirectSolverState{vecT}, b::otherT; kwargs...) where {vecT, otherT <: AbstractVector}
-  x = similar(b, size(state.x)...)
-  bvecT = similar(b, size(state.b)...)
-  solver.state = DirectSolverState(x, bvecT)
-  init!(solver, solver.state, b; kwargs...)
-end
-function init!(solver::PseudoInverse, state::DirectSolverState{vecT}, b::vecT; x0=0) where vecT <: AbstractVector
+function init!(solver::PseudoInverse, state::DirectSolverState, b::AbstractVector; x0=0)
   solver.l2 = normalize(solver, solver.normalizeReg, solver.l2, solver.svd, b)
   state.b .= b
   state.done = false
@@ -228,7 +223,7 @@ function iterate(solver::PseudoInverse, state::DirectSolverState)
   for p in solver.proj
     prox!(p, x)
   end
-  state.x = x
+  state.x .= x
   state.done = true
   return state.x, state
 end
